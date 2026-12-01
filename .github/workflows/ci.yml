@@ -14,15 +14,15 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v3
-        with:
-          python-version: "3.11"
 
       # `uv pip install` needs an environment to install into; without
       # `uv venv` this step failed with "No virtual environment found" on every
       # run from at least v1.11.0 to v1.13.0, so the tests below never ran.
+      # setup-uv@v3 has no `python-version` input (CI warned and ignored it), so
+      # the interpreter is chosen here: uv fetches 3.11 when the runner lacks it.
       - name: Install dependencies
         run: |
-          uv venv
+          uv venv --python 3.11
           uv pip install -e ".[test]"
 
       - name: Build knowledge base (chunks.jsonl)
