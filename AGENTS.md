@@ -13,6 +13,7 @@ python scripts/live_smoke.py         # use TD_MCP exactly as an agent does (MCP 
 python scripts/demo_build.py         # build + verify the examples/ template network end to end
 python scripts/td_live.py call describe_op_type '{"op_type": "blurTOP"}'
 python scripts/td_live.py py "result = op('/project1').children[0].OPType"
+python scripts/td_study.py tox <out> <file.tox>   # read anyone's .toe/.tox from inside TD (HOW_TO_USE §7)
 ```
 
 - **Verify through the agent path**, not only the bridge: `live_smoke.py`

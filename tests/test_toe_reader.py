@@ -456,3 +456,24 @@ def test_large_listing_is_cut_with_advice(tmp_path):
     # ... and a reply that is still too long is cut with advice, not dropped.
     out = so._compact({"operators": ["x" * 100] * 1000}, max_chars=5000)
     assert len(out) < 5200 and "narrow `path`" in out
+
+
+def test_case_twins_are_two_operators_each_reading_its_own_files(tmp_path):
+    """Two operators whose names differ only in case (met in a downloaded project, 2026-12-02):
+    toeexpand writes the second one's colliding `.n` as `LensDirt.n.2`. Both are operators, and
+    each reads only its own files; a lookup by name alone opens the other's on a case-blind disk."""
+    files = {
+        ".build": FILES[".build"],
+        "demo.n": node_file("COMP:base", 0, 0),
+        "demo/LENSDIRT.n": node_file("COMP:base", 0, 0),
+        "demo/LENSDIRT/inside.n": node_file("TOP:null"),
+        "demo/LensDirt.n.2": node_file("TOP:level", 200, 0),
+        "demo/LensDirt.parm": parm_file("opacity 0 0.5"),
+    }
+    project = tr.load(str(write_tree(tmp_path / "twins.toe.dir", files=files, binary={})))
+    comp, top = project.node("/demo/LENSDIRT"), project.node("/demo/LensDirt")
+    assert comp is not None and top is not None
+    assert (comp.op_type, top.op_type) == ("baseCOMP", "levelTOP")
+    assert [p["name"] for p in top.parms] == ["opacity"]
+    assert comp.parms == [], "the COMP read its case twin's parameters"
+    assert comp.children == ["/demo/LENSDIRT/inside"] and top.children == []

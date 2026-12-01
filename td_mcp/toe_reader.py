@@ -689,13 +689,28 @@ def _coerce(value: Any, style: Optional[str]) -> Any:
 # --------------------------------------------------------------------------
 # Project model
 # --------------------------------------------------------------------------
+#: The `.n` file of a case twin: two operators of one component whose names
+#: differ only in case (`LENSDIRT`, `LensDirt`) would share file names on a
+#: case-blind disk, so toeexpand writes the second one's colliding files with
+#: a suffix (`LensDirt.n.2`; the `.toc` lists it as `LensDirt.n 2`). Each
+#: operator's own case stays in the file name. Met in a downloaded project,
+#: 2026-12-02.
+_TWIN_NODE_FILE = re.compile(r"^(?P<stem>.+)\.n\.(?P<k>\d+)$")
+
+#: What `Node._file` answers for a file the operator does not have, when a
+#: case twin's file of that name exists: a path that never exists, so callers'
+#: `is_file()` checks hold on a case-blind disk too.
+_ABSENT = ".absent-by-exact-name"
+
+
 class Node:
     """One operator of an expanded project. Heavy parts load on first use."""
 
     __slots__ = ("path", "name", "parent", "base", "_n", "_parms", "_cparms",
-                 "_text", "_table", "children", "op_type")
+                 "_text", "_table", "children", "op_type", "_names")
 
-    def __init__(self, path: str, base: Path, parent: Optional[str]):
+    def __init__(self, path: str, base: Path, parent: Optional[str],
+                 names: Optional[frozenset] = None):
         self.path = path
         self.name = path.rsplit("/", 1)[-1]
         self.parent = parent
@@ -707,9 +722,20 @@ class Node:
         self._table: Optional[List[List[str]]] = None
         self.children: List[str] = []
         self.op_type = ""
+        # The exact file names of its folder, as the scan listed them: a lookup
+        # by name alone would, on a case-blind disk, open a case twin's file.
+        self._names = names
 
     def _file(self, ext: str) -> Path:
-        return self.base.with_name(self.base.name + ext)
+        plain = self.base.name + ext
+        names = self._names
+        if names is None or plain in names:
+            return self.base.with_name(plain)
+        for k in range(2, 10):
+            suffixed = "%s.%d" % (plain, k)
+            if suffixed in names:
+                return self.base.with_name(suffixed)
+        return self.base.with_name(plain + _ABSENT)
 
     @property
     def n(self) -> Dict[str, Any]:
@@ -800,21 +826,34 @@ class Project:
         while stack:
             folder, parent = stack.pop()
             try:
-                names = sorted(e.name for e in os.scandir(folder)
-                               if e.is_file() and e.name.endswith(".n"))
+                entries = list(os.scandir(folder))
             except OSError:
                 continue
-            for fname in names:
-                stem = fname[:-2]
+            files = frozenset(e.name for e in entries if e.is_file())
+            dirs = frozenset(e.name for e in entries if e.is_dir())
+            # Each operator once, by its `.n` file: `X.n`, or a case twin's `X.n.2`.
+            found: List[Tuple[str, str]] = []
+            for fname in sorted(files):
+                if fname.endswith(".n"):
+                    found.append((fname[:-2], ""))
+                else:
+                    twin = _TWIN_NODE_FILE.match(fname)
+                    if twin:
+                        found.append((twin.group("stem"), "." + twin.group("k")))
+            for stem, suffix in found:
                 path = "%s/%s" % (parent or "", stem)
-                node = Node(path, folder / stem, parent)
+                node = Node(path, folder / stem, parent, names=files)
                 self.nodes[path] = node
                 if parent is None:
                     self.roots.append(path)
                 else:
                     self.nodes[parent].children.append(path)
-                sub = folder / stem
-                if sub.is_dir():
+                # Its children's folder by exact name: a case twin's is
+                # suffixed like its files, and a lookup by name alone would
+                # find the other twin's folder on a case-blind disk.
+                folder_name = stem if stem in dirs else (stem + suffix if suffix and stem + suffix in dirs else None)
+                sub = folder / folder_name if folder_name else None
+                if sub is not None:
                     stack.append((sub, path))
         for node in self.nodes.values():
             node.op_type = op_type_for(node.family, node.n.get("type", ""))

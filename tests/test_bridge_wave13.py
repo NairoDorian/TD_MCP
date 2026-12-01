@@ -393,3 +393,40 @@ class TestPickMonitor:
         br["TD_MCP_MONITOR"] = ""
         br["_queue_placement"](main=True)
         assert br["_PENDING_PLACEMENTS"] == []
+
+
+
+class TestTheChatPageOffTheMainThread:
+    def test_the_http_thread_never_reads_an_operator_for_the_chat_page(self, bridge):
+        """Serving the chat page from the HTTP thread read the bridge DAT's File parameter, and
+        TouchDesigner answered with a THREAD CONFLICT dialog naming /project1/td_mcp/bridge
+        (1.18.0, met 2026-12-02 while a batch of downloaded files was being studied). The folder
+        is read once on the main thread when the server starts; the HTTP thread reads only that."""
+        import inspect
+        import threading
+
+        br, _ = bridge
+        readers = []
+
+        class File:
+            def eval(self):
+                readers.append(threading.current_thread())
+                return ""
+
+        class Par:
+            file = File()
+
+        class Me:
+            par = Par()
+
+        br["me"] = Me()
+        assert "_remember_bridge_dir()" in inspect.getsource(br["start"]), "start() must read it"
+        br["_remember_bridge_dir"]()  # what start() does, on the main thread
+        main = threading.current_thread()
+        assert readers == [main]
+        served = []
+        http = threading.Thread(target=lambda: served.append(br["_chat_ui_path"]()))
+        http.start()
+        http.join()
+        assert served and served[0].endswith("chat_ui.html")
+        assert readers == [main], "the HTTP thread read an operator"

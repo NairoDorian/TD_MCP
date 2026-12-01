@@ -449,6 +449,48 @@ def _run_tool(tool: str, name: str, cwd: Path, timeout: float = 600.0) -> str:
 
 
 # --------------------------------------------------------------------------
+# Case twins: two operators of one component whose names differ only in case
+# --------------------------------------------------------------------------
+#: A `.toc` entry of a case twin's file (`X.n 2`), and the suffix its file
+#: carries on disk (`X.n.2`); see `toe_reader._TWIN_NODE_FILE`.
+_TOC_TWIN = re.compile(r" (\d+)$")
+
+
+def _case_twin_paths(ws: "Workspace") -> set:
+    """The operator paths, lowercased, that a case twin shares: both twins'.
+
+    The writer resolves an operator's files by name, which on a case-blind
+    disk can open the other twin's; an edit that touches either is refused
+    rather than risk writing into the wrong operator."""
+    twins = set()
+    for folder, _dirs, files in os.walk(ws.dir):
+        for name in files:
+            twin = tr._TWIN_NODE_FILE.match(name)
+            if twin:
+                rel = Path(folder, twin.group("stem")).relative_to(ws.dir).as_posix()
+                twins.add("/" + rel.lower())
+    return twins
+
+
+def _paths_named(edit_spec: Dict[str, Any]) -> List[str]:
+    """Every operator path an edit names (`path`, `parent`, `to_path`, ...)."""
+    found = []
+    for key, value in edit_spec.items():
+        if not (key == "path" or key.endswith("_path") or key in ("parent", "target_parent", "from", "to")):
+            continue
+        for item in (value if isinstance(value, list) else [value]):
+            if isinstance(item, str) and item.startswith("/"):
+                found.append(item)
+    return found
+
+
+def _under_a_twin(path: str, twins: set) -> bool:
+    """Whether `path` is a case twin or lies inside one."""
+    lowered = "/" + path.strip("/").lower()
+    return any(lowered == t or lowered.startswith(t + "/") for t in twins)
+
+
+# --------------------------------------------------------------------------
 # Workspace: an expanded copy being edited
 # --------------------------------------------------------------------------
 class Workspace:
@@ -664,12 +706,18 @@ class Workspace:
 
     # -- consistency -----------------------------------------------------------
     def check_tree(self) -> None:
-        """`.toc` and tree must agree: an unlisted file would vanish silently."""
+        """`.toc` and tree must agree: an unlisted file would vanish silently.
+
+        A case twin's file (two operators whose names differ only in case,
+        `toe_reader._TWIN_NODE_FILE`) is listed as `X.n 2` and written as
+        `X.n.2`: toeexpand's own convention, which toecollapse reads back. The
+        `.toc` itself is left exactly as TouchDesigner wrote it.
+        """
         self.flush()
-        listed = set(self.toc)
-        if len(listed) != len(self.toc):
+        if len(set(self.toc)) != len(self.toc):
             dup = sorted({e for e in self.toc if self.toc.count(e) > 1})
             raise ToeEditError("internal: duplicate table-of-contents entries: %s" % dup[:5])
+        listed = {_TOC_TWIN.sub(r".\1", e) for e in self.toc}
         on_disk = set()
         for folder, _dirs, files in os.walk(self.dir):
             for f in files:
@@ -2138,10 +2186,18 @@ def apply(ws: Workspace, edits: List[Dict[str, Any]], force: bool = False) -> Li
     one receipt per edit. Raises :class:`ToeEditError` on the first edit that
     cannot be applied, naming it."""
     receipts = []
+    twins = _case_twin_paths(ws)
     for index, e in enumerate(edits):
         if not isinstance(e, dict) or e.get("op") not in EDIT_OPS:
             raise ToeEditError("edit %d: `op` must be one of %s" % (index, ", ".join(sorted(EDIT_OPS))),
                                failed_edit=index)
+        touched = sorted(p for p in _paths_named(e) if _under_a_twin(p, twins))
+        if touched:
+            raise ToeEditError(
+                "edit %d touches %s: two operators there have names that differ only in case, "
+                "and their files cannot be told apart safely offline -- edit it in TouchDesigner "
+                "(live tools) or rename one of them there first" % (index, touched[0]),
+                failed_edit=index, op=e["op"], case_twins=touched[:5])
         try:
             receipts.append(EDIT_OPS[e["op"]](ws, e, bool(force or e.get("force"))))
         except ToeEditError as exc:

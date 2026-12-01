@@ -270,7 +270,52 @@ agent.chat(
 
 ---
 
-## 7. Developer Testing
+## 7. Studying a Downloaded `.toe` or `.tox`
+
+To learn how someone else's project works, read it from inside a running
+TouchDesigner: evaluated parameters, cook times, errors, and every DAT's text,
+where the craft usually lives. TD_MCP does this with no mouse involved:
+
+```powershell
+python scripts/td_study.py toe <out folder> <file.toe> [...]
+python scripts/td_study.py tox <out folder> <file.tox> [...]
+```
+
+- **A `.toe`** gets the bridge inserted offline into a copy (`toe_writer.edit`,
+  into `/project1`, or into the project's own top component when it has no
+  `/project1`), is opened through `td_live`, dumped, and closed unsaved.
+- **A `.tox`** is loaded into one host (a copy of TEST-01) with `loadTox`,
+  dumped, and destroyed.
+- **The dump** (`<out>/<folder>__<file>/dump.json`) lists every operator: type,
+  wires, comment, non-default parameters with their values and expressions,
+  DAT text or table, errors, cook times, TOP sizes, CHOP channels, POP points,
+  custom pages. Up to twelve output TOPs are saved as PNG beside it.
+
+To do it by hand instead: open the file, drag `bridge/bootstrap.py` into its
+network, right-click the new DAT, and choose *Run Script*.
+
+What to expect:
+
+- **Opening a project runs its scripts.** Open only files you trust; work on
+  copies (the script never touches an original).
+- **Compiled plugins are not in the file.** A C++ custom operator reports that
+  its plugin is missing; the network around it still reads.
+- **`loadTox` needs an absolute path.** TouchDesigner resolves a relative one
+  from its own project folder, and returns `None` for a file it cannot find.
+- **Private or encrypted components** refuse to load or show one operator.
+- **Two operators whose names differ only in case** (`LENSDIRT`, `LensDirt`)
+  are read correctly offline (1.19.0); an offline *edit* that touches one of
+  them is refused, so edit those live.
+- **`execute_python` forbids `open`**: write files with `pathlib` there.
+- **POPs answer through `points()`, `prims()`, `verts()`**: `pop.points('P')`
+  lists a point attribute's values, `numPrims()` and `numVerts()` count. A line
+  strip counts one vertex more than its points (two when closed), so measure
+  strips with a Line Metrics POP downstream (`pointindex`, `numverts`,
+  `linestripindex`), not with vertex counts.
+
+---
+
+## 8. Developer Testing
 
 To verify the installation and that all configurations compile and pass the test suite:
 ```powershell

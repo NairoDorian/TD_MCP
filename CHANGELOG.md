@@ -4,6 +4,54 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [1.19.0] - 2026-12-02 — Read anyone's project from inside TouchDesigner
+
+### Added
+- **`scripts/td_study.py`**: studies downloaded `.toe`/`.tox` files from
+  inside TouchDesigner with no mouse. A `.toe` copy gets the bridge inserted
+  offline (into `/project1`, or the project's own top component) and is
+  opened through `td_live`; a `.tox` is loaded into a TEST-01 host. Every
+  operator is dumped to JSON: type, wires, non-default parameters with
+  evaluated values and expressions, DAT text and tables, errors and
+  warnings, cook times, TOP sizes, CHOP channels, POP points, custom pages;
+  output TOPs as PNG. First used on 79 files from Patreon creators (78
+  dumped, 36,712 operators, 17,246 DATs).
+- **`HOW_TO_USE.md` §7, Studying a Downloaded `.toe` or `.tox`**: the
+  workflow and what to expect (scripts run on open, compiled plugins
+  missing, `loadTox` needing an absolute path, encrypted components, case
+  twins, POP introspection through `points()`/`prims()`/`verts()` and why
+  vertex counts are not strip sizes).
+
+### Fixed
+- **THREAD CONFLICT dialog** (bridge): asking the bridge for its chat page
+  (`/`, `/ui`, `/chat`) read the bridge DAT's File parameter on the HTTP
+  thread, and TouchDesigner raised a modal THREAD CONFLICT dialog naming
+  `/project1/td_mcp/bridge`. The folder is now read once on the main
+  thread in `start()` (`_remember_bridge_dir`); the HTTP thread reads only
+  that string. TouchDesigner raises the dialog only when its main thread is
+  busy at that instant (a batch loading heavy components met it; on an idle
+  TEST-01 the old bridge served `/ui` with no dialog), so no live probe shows
+  it on demand: the test proves no operator is read off the main thread
+  (`tests/test_bridge_wave13.py` `TestTheChatPageOffTheMainThread`); live,
+  1.19.0 deployed to TEST-01 passed `live_smoke.py` (35/35).
+- **Case twins offline** (`toe_reader`, `toe_writer`): two operators of
+  one component whose names differ only in case (`LENSDIRT`, `LensDirt`)
+  share file names on a case-blind disk, so toeexpand writes the second
+  one's colliding files with a suffix (`LensDirt.n.2`, listed `LensDirt.n 2`
+  in the `.toc`). The reader missed that operator entirely and, on
+  Windows, could read the other twin's `.parm`; it now finds both and
+  resolves every file by exact name. The writer's tree check refused every
+  edit of such a project; it now knows the convention, and an edit that
+  touches a twin is refused with a clear message (edit it live) instead of
+  risking the other twin's files. Tests: `test_toe_reader.py`,
+  `test_toe_writer.py`.
+
+### Cleaned
+- `SUMMARY.md` regenerated; `README.md`, `HOW_TO_USE.md`, `AGENTS.md`
+  brought up to date.
+
+---
+
 ## [1.18.0] - 2026-11-28 — A journal of every change, and its undo
 
 ### Added

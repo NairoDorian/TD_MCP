@@ -149,21 +149,8 @@ def _get_session(session_id):
     return session
 
 
-def _locate_bridge_dir():
-    """The folder this bridge was loaded from, so the chat UI beside it loads.
-
-    `__file__` is unreliable here. Inside a Text DAT it is the DAT's *operator
-    path* (`/project1/td_mcp/bridge`), not a file, and abspath() turns that
-    into a folder that never existed. Prefer the DAT's own File parameter (set
-    in link mode), then a `__file__` that actually exists on disk, else give up
-    quietly -- only `GET /` (the chat UI) depends on it.
-    """
-    try:
-        dat_file = str(me.par.file.eval())  # noqa: F821 - TD global
-        if dat_file and os.path.isfile(dat_file):
-            return os.path.dirname(os.path.abspath(dat_file))
-    except Exception:  # noqa: BLE001
-        pass
+def _bridge_dir_from_file():
+    """The folder of a `__file__` that exists on disk, or "" -- reads no TD object."""
     try:
         if os.path.isfile(__file__):  # noqa: F821 - undefined under exec()
             return os.path.dirname(os.path.abspath(__file__))  # noqa: F821
@@ -172,12 +159,48 @@ def _locate_bridge_dir():
     return ""
 
 
+def _locate_bridge_dir():
+    """The folder this bridge was loaded from, so the chat UI beside it loads.
+
+    `__file__` is unreliable here. Inside a Text DAT it is the DAT's *operator
+    path* (`/project1/td_mcp/bridge`), not a file, and abspath() turns that
+    into a folder that never existed. Prefer the DAT's own File parameter (set
+    in link mode), then a `__file__` that actually exists on disk, else give up
+    quietly -- only `GET /` (the chat UI) depends on it.
+
+    It reads `me`, a TD object: call it on the main thread only (start() does,
+    through _remember_bridge_dir).
+    """
+    try:
+        dat_file = str(me.par.file.eval())  # noqa: F821 - TD global
+        if dat_file and os.path.isfile(dat_file):
+            return os.path.dirname(os.path.abspath(dat_file))
+    except Exception:  # noqa: BLE001
+        pass
+    return _bridge_dir_from_file()
+
+
+#: The folder the bridge was loaded from, found on the main thread when the
+#: server starts. The HTTP thread may not read a TD object: reading
+#: `me.par.file` there made TouchDesigner raise its THREAD CONFLICT dialog
+#: whenever something asked for the chat page (1.18.0, met 2026-12-02).
+_BRIDGE_DIR = None
+
+
+def _remember_bridge_dir():
+    """Finds and keeps the bridge's folder. Main thread only (start() calls it)."""
+    global _BRIDGE_DIR
+    _BRIDGE_DIR = _locate_bridge_dir()
+
+
 # Path to the chat UI HTML (beside this file when running in TD)
 def _chat_ui_path():
-    """Resolved on first use, never at import: module-level code runs while
-    the DAT is still compiling, and reading a TD object there is how 1.13.3's
-    first build broke (see _server_identity). tests/test_bridge_wave13.py enforces it."""
-    return os.path.join(_locate_bridge_dir(), "chat_ui.html")
+    """The folder found on the main thread at start, never read at import (module-level
+    code runs while the DAT is still compiling, and reading a TD object there is how
+    1.13.3's first build broke; tests/test_bridge_wave13.py enforces it) and never on the
+    HTTP thread that serves this page; before start, only a `__file__` on disk."""
+    folder = _BRIDGE_DIR if _BRIDGE_DIR is not None else _bridge_dir_from_file()
+    return os.path.join(folder, "chat_ui.html")
 
 # WebSocket connected clients set (for future push events)
 _ws_clients = set()
@@ -930,7 +953,7 @@ def _ws_push(event):
 # version lets the live server say so on the first call instead. Keep in sync
 # with pyproject.toml [project].version -- scripts/check_bridge_stale.py fails
 # CI when they diverge.
-BRIDGE_VERSION = "1.18.0"
+BRIDGE_VERSION = "1.19.0"
 
 
 # Server identity lives ON THE SERVER OBJECT (td_mcp_started_at / td_mcp_version),
@@ -6501,6 +6524,8 @@ def start():
     # start() is called from the Execute DAT or the Textport: this IS the
     # main thread. pump() re-asserts it on every frame.
     _MAIN_THREAD = threading.current_thread()
+    # Read here, on the main thread, what the HTTP thread needs later.
+    _remember_bridge_dir()
     try:
         host = f"TouchDesigner {app.build}"  # noqa: F821 - TD global
     except Exception:  # noqa: BLE001

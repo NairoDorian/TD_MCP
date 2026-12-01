@@ -291,6 +291,27 @@ def test_tree_check_catches_an_unlisted_file(ws):
     assert "demo/stray.n" in e.value.extra["present_but_unlisted"]
 
 
+def add_case_twin(ws):
+    """A level TOP `Xf` beside the fixture's transform `xf`, written and listed as toeexpand does."""
+    (ws.dir / "demo" / "Xf.n.2").write_text("TOP:level\nend\n", encoding="utf-8")
+    ws.toc.append("demo/Xf.n 2")
+
+
+def test_tree_check_accepts_toeexpands_name_for_a_case_twin(ws):
+    add_case_twin(ws)
+    ws.check_tree()
+    assert "demo/Xf.n 2" in ws.toc, "the .toc stays as TouchDesigner wrote it"
+
+
+@needs_catalog
+def test_an_edit_that_touches_a_case_twin_is_refused_and_one_elsewhere_is_not(ws):
+    add_case_twin(ws)
+    with pytest.raises(tw.ToeEditError) as e:
+        tw.apply(ws, [{"op": "set_params", "path": "/demo/xf", "params": {"tx": 1}}])
+    assert "differ only in case" in str(e.value) and e.value.extra["case_twins"] == ["/demo/xf"]
+    tw.apply(ws, [{"op": "set_params", "path": "/demo/noise1", "params": {"period": 3}}])
+
+
 @needs_catalog
 def test_edit_is_all_or_nothing(tmp_path):
     src = expanded(tmp_path)

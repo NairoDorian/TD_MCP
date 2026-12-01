@@ -95,7 +95,8 @@ td-mcp/
 │   ├── live_smoke.py
 │   ├── live_toe_edit.py
 │   ├── probe_param_catalog_td.py
-│   └── td_live.py
+│   ├── td_live.py
+│   └── td_study.py
 ├── skills
 │   ├── td-building
 │   │   └── SKILL.md
@@ -364,6 +365,7 @@ td-mcp/
 - **`scripts/live_toe_edit.py`** — Prove the offline .toe/.tox editor against TouchDesigner itself.
 - **`scripts/probe_param_catalog_td.py`** — Probe every operator type in a running TouchDesigner into a parameter catalog.
 - **`scripts/td_live.py`** — Drive the TEST-01 TouchDesigner project from the command line.
+- **`scripts/td_study.py`** — Read any downloaded .toe/.tox from inside TouchDesigner: every operator, every DAT.
 
 ### `skills/`
 
@@ -464,7 +466,7 @@ td-mcp/
 
 ### `td_mcp.egg-info/`
 
-- **`td_mcp.egg-info/PKG-INFO`** — Generated data artifact (28,309 bytes) — produced by the build/eval pipeline; not hand-edited.
+- **`td_mcp.egg-info/PKG-INFO`** — Generated data artifact (33,802 bytes) — produced by the build/eval pipeline; not hand-edited.
 
 ### `tests/`
 

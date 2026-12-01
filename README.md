@@ -414,6 +414,17 @@ and `td_journal` for what the agent changed live.
 `restore_network`, `get_performance`, `validate_network`, `set_flags`, `find_nodes`,
 `set_node_position`, `timeline`, `export_recipe`, `import_recipe`, `save_tox`.
 
+**Read anyone's project from inside TouchDesigner (v1.19.0).** `scripts/td_study.py` attaches the bridge to a copy of any downloaded
+`.toe` (inserted offline) or loads a `.tox` into a host, and has
+TouchDesigner dump every operator, its evaluated parameters and
+expressions, every DAT's text, errors and cook times (`HOW_TO_USE.md` §7).
+Its first run read 78 creators' files. Two bugs it met are fixed: the
+bridge no longer reads its own DAT from the HTTP thread (TouchDesigner
+showed a THREAD CONFLICT dialog when the chat page was asked for), and two
+operators whose names differ only in case are read correctly offline
+(toeexpand writes the second one's files as `X.n.2`), an offline edit that
+touches one of them being refused rather than risking the other's files.
+
 **A journal of every change, and its undo (v1.18.0).** The bridge writes one
 line per mutating call to `~/.td_mcp/journal/` with the state the call was
 about to change -- parameter mode, value, expression and bind; flags; DAT
