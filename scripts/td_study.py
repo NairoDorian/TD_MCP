@@ -15,8 +15,14 @@ of each file and has TouchDesigner dump all of it, with no mouse involved:
   - a ``.tox``: one host (a copy of TEST-01) loads each file with
     ``loadTox``, dumps it, and destroys it.
 
-    python scripts/td_study.py toe <out folder> <file.toe> [...]
+    python scripts/td_study.py toe [--with-siblings] <out folder> <file.toe> [...]
     python scripts/td_study.py tox <out folder> <file.tox> [...]
+
+Pass ``--with-siblings`` with ``toe`` when a project loads compiled C++
+plugins (``__Plugins__/``), external scripts, or media relative to
+``project.folder``: sibling directories are linked into the temporary work
+folder via NTFS junctions (or symlinks on POSIX) and unlinked safely before
+cleanup, so the original folder and ``.toe`` are never modified.
 
 Each dump is ``<out>/<folder>__<file>/dump.json``: every operator with its type,
 wires, and comment; its non-default parameters (evaluated value, expression,
@@ -45,6 +51,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -153,17 +161,89 @@ def dump(root: str, skip: list, out: Path) -> dict:
     return reply.get("result") or reply
 
 
-def study_toe(path: Path, index: int, out: Path) -> None:
+_SIBLING_SKIP = frozenset({
+    ".git", "Backup", "Log", "TDImportCache", "__pycache__",
+}) | frozenset(BRIDGE_FILES)
+
+
+def _is_reparse_or_link(p: Path) -> bool:
+    """True for symlinks and Windows NTFS directory junctions."""
+    try:
+        if p.is_symlink():
+            return True
+        st = os.lstat(p)
+        attrs = getattr(st, "st_file_attributes", 0)
+        return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+    except OSError:
+        return False
+
+
+def _safe_rmtree(path: Path) -> None:
+    """Remove a work directory, unlinking any junctions/symlinks first so targets stay untouched."""
+    if not path.exists() and not _is_reparse_or_link(path):
+        return
+    if _is_reparse_or_link(path):
+        try:
+            os.rmdir(path) if path.is_dir() else os.unlink(path)
+        except OSError:
+            pass
+        return
+    try:
+        for entry in list(path.iterdir()):
+            if _is_reparse_or_link(entry):
+                try:
+                    os.rmdir(entry) if entry.is_dir() else os.unlink(entry)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _link_siblings(src_toe: Path, work_dir: Path) -> list[str]:
+    """Link sibling dirs/files beside ``src_toe`` into ``work_dir`` (read-only study)."""
+    linked: list[str] = []
+    for entry in src_toe.parent.iterdir():
+        nm = entry.name
+        if nm in _SIBLING_SKIP or nm.lower().endswith((".toe", ".toe.bak")):
+            continue
+        dst = work_dir / nm
+        if dst.exists() or _is_reparse_or_link(dst):
+            continue
+        try:
+            if entry.is_dir():
+                if os.name == "nt":
+                    subprocess.run(
+                        ["cmd", "/c", "mklink", "/J", str(dst), str(entry)],
+                        capture_output=True, check=True,
+                    )
+                else:
+                    os.symlink(entry, dst, target_is_directory=True)
+                linked.append(nm)
+            elif entry.is_file():
+                try:
+                    os.symlink(entry, dst)
+                except OSError:
+                    shutil.copy2(entry, dst)
+                linked.append(nm)
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    return linked
+
+
+def study_toe(path: Path, index: int, out: Path, with_siblings: bool = False) -> None:
     """Inserts the bridge into a copy of one .toe, opens it, dumps it, closes it unsaved."""
     name = study_name(path)
     folder = WORK / f"t{index}"
-    shutil.rmtree(folder, ignore_errors=True)
+    _safe_rmtree(folder)
     folder.mkdir(parents=True)
     source = folder / "f.toe"
     shutil.copy2(path, source)
     for file in BRIDGE_FILES:
         if (TEST01 / file).exists():
             shutil.copy2(TEST01 / file, folder / file)
+    if with_siblings:
+        _link_siblings(path, folder)
     project = toe_reader.load(str(source))
     parent = "/project1" if project.node("/project1") is not None else next(
         (r for r in project.roots if project.nodes[r].is_comp and r not in ("/local", "/perform")), project.roots[0])
@@ -171,24 +251,27 @@ def study_toe(path: Path, index: int, out: Path) -> None:
                            out=str(folder / "study.toe"))
     if not made.get("ok"):
         print(f"{name}: the bridge could not be inserted: {json.dumps(made, default=str)[:400]}")
+        _safe_rmtree(folder)
         return
     os.environ["TD_MCP_TEST_TOE"] = str(folder / "study.toe")
     try:
         td_live.launch()
     except SystemExit as stop:
         print(f"{name}: TouchDesigner did not answer: {stop}")
+        _safe_rmtree(folder)
         return
     time.sleep(6)  # a few hundred frames cook before the times are read
     result = dump("/", [parent + "/td_mcp", "/local"], out / name)
     print(f"{name}: {json.dumps(result)[:400]}")
     td_live.close(save=False)
     time.sleep(3)
+    _safe_rmtree(folder)
 
 
 def study_toxes(paths: list, out: Path) -> None:
     """Loads each .tox into one host project in turn, dumps it, and destroys it."""
     host = WORK / "host"
-    shutil.rmtree(host, ignore_errors=True)
+    _safe_rmtree(host)
     shutil.copytree(TEST01, host, ignore=shutil.ignore_patterns("Backup", "Log", "TDImportCache", "__pycache__",
                                                                  "*.[0-9]*.toe"))
     os.environ["TD_MCP_TEST_TOE"] = str(host / "NewProject.toe")
@@ -215,11 +298,18 @@ def study_toxes(paths: list, out: Path) -> None:
 
 
 def main(argv: list) -> int:
-    if len(argv) < 3 or argv[0] not in ("toe", "tox"):
+    with_siblings = False
+    args = []
+    for a in argv:
+        if a == "--with-siblings":
+            with_siblings = True
+        else:
+            args.append(a)
+    if len(args) < 3 or args[0] not in ("toe", "tox"):
         print(__doc__)
         return 2
-    kind, out = argv[0], Path(argv[1]).resolve()
-    files = [Path(p.strip()).resolve() for p in argv[2:]]
+    kind, out = args[0], Path(args[1]).resolve()
+    files = [Path(p.strip()).resolve() for p in args[2:]]
     WORK.mkdir(exist_ok=True)
     out.mkdir(parents=True, exist_ok=True)
     if not (WORK / "td_mcp.tox").exists():
@@ -227,7 +317,7 @@ def main(argv: list) -> int:
         print("bridge component:", lifted.get("out") or lifted)
     if kind == "toe":
         for i, f in enumerate(files):
-            study_toe(f, i, out)
+            study_toe(f, i, out, with_siblings=with_siblings)
     else:
         study_toxes(files, out)
     return 0

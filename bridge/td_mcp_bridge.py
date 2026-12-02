@@ -953,7 +953,7 @@ def _ws_push(event):
 # version lets the live server say so on the first call instead. Keep in sync
 # with pyproject.toml [project].version -- scripts/check_bridge_stale.py fails
 # CI when they diverge.
-BRIDGE_VERSION = "1.19.0"
+BRIDGE_VERSION = "1.20.0"
 
 
 # Server identity lives ON THE SERVER OBJECT (td_mcp_started_at / td_mcp_version),
@@ -1684,6 +1684,56 @@ def normalize_op_type(op_type):
     return text
 
 
+def _is_op_class(attr_name, obj):
+    """True if ``obj`` is a concrete TouchDesigner operator class (built-in or C++ custom OP)."""
+    if not isinstance(obj, type):
+        return False
+    return any(attr_name.endswith(fam) and len(attr_name) > len(fam) for fam in _OP_FAMILIES)
+
+
+def _resolve_op_type(op_type):
+    """Resolve an operator type name to ``(canonical_name, td_class_or_None)``.
+
+    Built-in TouchDesigner classes have lowercase prefixes (``noiseTOP``), while
+    installed C++ Custom Operators always start with an uppercase letter
+    (``FftcustomCHOP``, ``EssentiaspectrumCHOP``). ``normalize_op_type``
+    lowercases the prefix for built-ins; this helper also resolves custom OP
+    classes from the live ``td`` module so ``create_node``, ``describe_op_type``,
+    ``build_network``, and ``import_recipe`` all work on custom operators.
+    """
+    raw = (op_type or "").strip() if isinstance(op_type, str) else ""
+    norm = normalize_op_type(raw)
+    try:
+        import td as _td
+    except Exception:  # noqa: BLE001 - outside TD (the test double)
+        return norm, None
+    # 1. Built-in fast path (exact normalized name, e.g. noiseTOP).
+    cls = getattr(_td, norm, None)
+    if _is_op_class(norm, cls):
+        return norm, cls
+    # 2. Exact caller spelling (e.g. FftcustomCHOP, MyCustomTOP).
+    if raw and raw != norm:
+        cls = getattr(_td, raw, None)
+        if _is_op_class(raw, cls):
+            return raw, cls
+    # 3. Capitalized custom-OP form from display/lower spelling
+    #    (e.g. "fftcustomCHOP" or "Fft Custom CHOP" -> "FftcustomCHOP").
+    if norm:
+        cap = norm[0].upper() + norm[1:]
+        cls = getattr(_td, cap, None)
+        if _is_op_class(cap, cls):
+            return cap, cls
+    # 4. Case-insensitive fallback across installed custom/built-in OP classes.
+    want = norm.lower()
+    if want:
+        for attr in dir(_td):
+            if attr.lower() == want:
+                obj = getattr(_td, attr, None)
+                if _is_op_class(attr, obj):
+                    return attr, obj
+    return norm, None
+
+
 #: Tag prefix marking one parameter as runtime state, not configuration.
 EXCLUDE_TAG_PREFIX = "tdn_exclude:"
 
@@ -2109,8 +2159,9 @@ def _do_create(path, type, name=None, nodeX=None, nodeY=None):
     # "TOP", the last word of the display name. `create_node` and everything
     # built on it (build_and_verify, import_recipe, the scaffolds) could not
     # have worked against a real TouchDesigner.
-    op_type = normalize_op_type(type)
-    node = parent.create(op_type, name) if name else parent.create(op_type)
+    op_name, op_cls = _resolve_op_type(type)
+    op_arg = op_cls if op_cls is not None else op_name
+    node = parent.create(op_arg, name) if name else parent.create(op_arg)
     if name and getattr(node, "name", name) != name:
         # Verified on 2025.33230: create('annotateCOMP', 'my_note') comes back
         # as 'annotate1'; the name has to be assigned afterwards.
@@ -2440,6 +2491,9 @@ def _do_get_parameter_info(path, names=None):
             "default": _json_safe(getattr(par, "default", None)),
             "page": str(getattr(getattr(par, "page", None), "name", None) or ""),
             "style": str(getattr(par, "style", "")),
+            "enable": bool(getattr(par, "enable", True)),
+            "readOnly": bool(getattr(par, "readOnly", False)),
+            "isCustom": bool(getattr(par, "isCustom", False)),
         }
         for attr in ("min", "max", "clampMin", "clampMax"):
             try:
@@ -2447,7 +2501,7 @@ def _do_get_parameter_info(path, names=None):
             except Exception:  # noqa: BLE001
                 pass
         try:
-            if str(getattr(par, "style", "")) in ("Menu", "MenuIndex", "Str"):
+            if str(getattr(par, "style", "")) in ("Menu", "MenuIndex", "StrMenu", "Str"):
                 entry["menuNames"] = [str(x) for x in getattr(par, "menuNames", [])]
                 entry["menuLabels"] = [str(x) for x in getattr(par, "menuLabels", [])]
         except Exception:  # noqa: BLE001
@@ -3352,16 +3406,13 @@ def _do_describe_op_type(op_type, pattern=None, page=None, include_menus=True):
     ``Par.default`` lies for some menus (Text DAT ``language`` declares
     ``input``, a new DAT holds ``text`` -- verified 2025.33230).
     """
-    name = normalize_op_type(op_type or "")
-    cls = None
+    name, cls = _resolve_op_type(op_type or "")
     try:
         import td as _td
-        cls = getattr(_td, name, None) if name[:1].islower() else None
     except Exception:  # noqa: BLE001 - outside TD (the double)
         _td = None
     if cls is None and _td is not None:
-        known = [n for n in dir(_td) if n[:1].islower()
-                 and n.endswith(("TOP", "CHOP", "SOP", "POP", "DAT", "MAT", "COMP"))]
+        known = [n for n in dir(_td) if _is_op_class(n, getattr(_td, n, None))]
         return {"ok": False, "error": "unknown operator type %r" % op_type,
                 "did_you_mean": difflib.get_close_matches(name, known, n=5, cutoff=0.6),
                 "hint": "Use the TD class name: noiseTOP, lfoCHOP, gridPOP, textDAT."}
@@ -3637,20 +3688,24 @@ def _do_validate_network(path, depth=2):
     start = _start_node(path)
     if start is None:
         return {"ok": False, "error": "not found"}
+    home = _bridge_home()
     issues = []
     positions = {}
 
     def traverse(node, d):
         if node is None or d > depth:
             return
+        if _inside_bridge(node.path, home):
+            return
         nx, ny = getattr(node, "nodeX", 0), getattr(node, "nodeY", 0)
         if nx == 0 and ny == 0:
             issues.append({"severity": "warn", "path": node.path,
                            "issue": "node sits at the origin (0,0) - likely unplaced"})
-        key = (nx, ny)
+        parent_path = node.path.rsplit("/", 1)[0] if "/" in node.path else ""
+        key = (parent_path, nx, ny)
         if key in positions:
             issues.append({"severity": "warn", "path": node.path,
-                           "issue": f"overlaps {positions[key]} at {key}"})
+                           "issue": f"overlaps {positions[key]} at {(nx, ny)}"})
         else:
             positions[key] = node.path
         for e in _node_errors(node):
@@ -4012,7 +4067,8 @@ def _do_build_network(spec, target_parent=None, replace=False):
                 continue
             existing.destroy()
         try:
-            node = parent.create(normalize_op_type(op_type), name)
+            op_name, op_cls = _resolve_op_type(op_type)
+            node = parent.create(op_cls if op_cls is not None else op_name, name)
         except Exception as exc:  # noqa: BLE001
             report[name] = {"ok": False, "error": "create failed: %s" % exc}
             issues.append("%s: create failed (%s)" % (name, exc))
@@ -4119,7 +4175,8 @@ def _do_import_recipe(recipe, target_parent="*here"):
         op_type = spec.get("type")
         if not name or not op_type:
             continue
-        node = parent.create(normalize_op_type(op_type), name)
+        op_name, op_cls = _resolve_op_type(op_type)
+        node = parent.create(op_cls if op_cls is not None else op_name, name)
         created[name] = node
         try:
             node.nodeX, node.nodeY = spec.get("position", [0, 0])
@@ -5763,6 +5820,24 @@ def _diagnostics_by_path(start, method):
     return out
 
 
+#: Cook-time context expressions (selectDAT rowexpr/colexpr, evalDAT, pointSOP,
+#: expressionCHOP) reference ``me.<attr>`` members that only exist while the
+#: operator is cooking a cell, sample, or point. Calling ``par.eval()`` outside
+#: a cook raises AttributeError even on TouchDesigner's own defaults
+#: (selectDAT ``colexpr = re.match('.*',me.inputCell.val) != None``).
+_COOK_CONTEXT_ATTRS = frozenset((
+    "inputCell", "inputRow", "inputCol", "inputVal", "inputIndex",
+    "inputPoint", "inputPrim", "inputColor", "inputNormal", "inputTexture",
+    "inputWeight", "chanIndex", "sampleIndex", "curPoint", "curSample",
+    "curPrim", "curVert",
+))
+_COOK_CONTEXT_EXPR_RE = re.compile(
+    r"\bme\.(?:" + "|".join(sorted(_COOK_CONTEXT_ATTRS)) + r"|var)\b"
+)
+_EXT_SEQ_RE = re.compile(r"ext(\d+)object\Z")
+_EXT_LEGACY_RE = re.compile(r"extension([1-4])\Z")
+
+
 def _health_second(path, first):
     """Main thread: the second sample and the static scan, as raw material
     for :func:`health_report`."""
@@ -5801,10 +5876,25 @@ def _health_second(path, first):
                 row["cooking_off"] = True
             try:
                 exts = list(node.extensions)
-                wanted = [i for i in range(1, 5)
-                          if str(getattr(getattr(node.par, "extension%d" % i, None), "eval",
-                                         lambda: "")() or "").strip()]
-                failed = [i for i in wanted if i - 1 < len(exts) and exts[i - 1] is None]
+                # Inspect only already-present pars (never node.seq) so we do
+                # not cook an uncooked COMP or grow sequence blocks. TD 2025
+                # uses sequence pars `ext0object`, `ext1object`, ...; older
+                # builds used `extension1`..`extension4`.
+                wanted_slots = []
+                for p in node.pars():
+                    m_seq = _EXT_SEQ_RE.match(p.name)
+                    if m_seq:
+                        idx = int(m_seq.group(1))
+                        if str(p.eval() or "").strip():
+                            wanted_slots.append(idx)
+                        continue
+                    m_leg = _EXT_LEGACY_RE.match(p.name)
+                    if m_leg:
+                        idx = int(m_leg.group(1)) - 1
+                        if str(p.eval() or "").strip():
+                            wanted_slots.append(idx)
+                failed = sorted({idx + 1 for idx in wanted_slots
+                                 if idx < len(exts) and exts[idx] is None})
                 if failed:
                     row["failed_extensions"] = failed
             except Exception:  # noqa: BLE001
@@ -5816,9 +5906,18 @@ def _health_second(path, first):
                 for par in node.pars():
                     mode = _par_mode_name(par)
                     if mode == "EXPRESSION":
+                        if not getattr(par, "enable", True):
+                            continue
+                        expr_text = str(getattr(par, "expr", "") or "")
+                        if _COOK_CONTEXT_EXPR_RE.search(expr_text):
+                            continue
                         try:
                             par.eval()
-                        except Exception:  # noqa: BLE001 - that IS the finding
+                        except Exception as exc:  # noqa: BLE001 - that IS the finding
+                            if isinstance(exc, AttributeError) and any(
+                                attr in str(exc) for attr in _COOK_CONTEXT_ATTRS
+                            ):
+                                continue
                             dead.append(par.name)
                     elif mode == "BIND" and getattr(par, "bindMaster", None) is None:
                         binds.append(par.name)

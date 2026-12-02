@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [1.20.0] - 2026-12-02 — Custom C++ operators, accurate health & validate checks, sibling study
+
+Found and live-verified on TouchDesigner 2025.33230 while inspecting `PluginBuilder_V2` and `Plugin_FFT`.
+
+### Added
+- **`scripts/td_study.py --with-siblings`**: links sibling directories (such as `__Plugins__/` for C++ custom operators or external media/scripts) into the temporary study folder via NTFS junctions (symlinks on POSIX) and unlinks them safely (`_safe_rmtree`) before cleanup so projects with relative DLLs and assets run live without modifying the original folder.
+- **`get_parameter_info`** (bridge): now includes `enable`, `readOnly`, and `isCustom` on every parameter entry, and returns `menuNames`/`menuLabels` for `StrMenu` parameters in addition to `Menu`/`MenuIndex`/`Str`.
+
+### Fixed
+- **C++ Custom Operators in `describe_op_type`, `create_node`, `build_network`, `import_recipe`** (bridge): TouchDesigner requires installed C++ custom operator classes to begin with an uppercase letter (`FftcustomCHOP`, `EssentiaspectrumCHOP`). `normalize_op_type` lowercased the prefix and `describe_op_type` rejected uppercase names outright. Added `_resolve_op_type` to resolve both built-in and installed custom OP classes across exact, normalized, capitalized, and case-insensitive spellings.
+- **`health` false-positive `dead-expression` on cook-context and disabled expressions** (bridge): evaluating `par.eval()` outside cook raised `AttributeError` on per-cell/per-point/per-sample cook-time attributes (`me.inputCell`, `me.inputVal`, `me.curPoint`, etc.) and raised on disabled default expressions (`selectDAT.rowindexend`/`colindexend` when `extractrows='byexpr'`), flagging every `selectDAT` as a broken expression. Disabled and cook-context expressions are now skipped while genuinely broken active expressions are still reported.
+- **`health` `failed_extensions` check on TD 2025** (bridge): checked legacy `extension1..4` parameters instead of TouchDesigner 2025's `ext` sequence (`ext0object`, `ext1object`, ...). Now inspects already-present `ext<N>object` (and legacy `extension1..4`) parameters via `node.pars()` without cooking or growing sequences.
+- **`validate_network` self-warnings and cross-COMP false overlaps** (bridge): now skips the bridge's own component subtree (`_inside_bridge`) and scopes position-overlap checks per parent COMP `(parent_path, x, y)` instead of globally across unrelated containers.
+
+### Verified
+- Live in `TEST-01` (TouchDesigner 2025.33230): `live_smoke.py` + live probes of `selectDAT` in `health`, broken `ext0object` detection, `validate_network` skipping `td_mcp`, `describe_op_type('FftcustomCHOP')`, and `get_parameter_info` (`enable`/`readOnly`/`isCustom`/`StrMenu`).
+- Unit tests: `tests/test_bridge_wave17.py` (+6 tests).
+
+---
+
 ## [1.19.0] - 2026-12-02 — Read anyone's project from inside TouchDesigner
 
 ### Added

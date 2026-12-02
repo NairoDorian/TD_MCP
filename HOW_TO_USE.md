@@ -278,12 +278,17 @@ where the craft usually lives. TD_MCP does this with no mouse involved:
 
 ```powershell
 python scripts/td_study.py toe <out folder> <file.toe> [...]
+python scripts/td_study.py toe --with-siblings <out folder> <file.toe> [...]
 python scripts/td_study.py tox <out folder> <file.tox> [...]
 ```
 
 - **A `.toe`** gets the bridge inserted offline into a copy (`toe_writer.edit`,
   into `/project1`, or into the project's own top component when it has no
   `/project1`), is opened through `td_live`, dumped, and closed unsaved.
+  Pass `--with-siblings` when the `.toe` loads compiled C++ plugins
+  (`__Plugins__/`) or relative media/scripts beside it: sibling folders are
+  linked into the temporary work copy via NTFS junctions (symlinks on POSIX)
+  and safely unlinked on cleanup so the original folder is never touched.
 - **A `.tox`** is loaded into one host (a copy of TEST-01) with `loadTox`,
   dumped, and destroyed.
 - **The dump** (`<out>/<folder>__<file>/dump.json`) lists every operator: type,
