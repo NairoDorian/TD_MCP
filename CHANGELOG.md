@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [1.20.1] - 2026-12-02 — The study runs its own TouchDesigner
+
+### Fixed
+- **`scripts/td_study.py` could load a file into someone else's TouchDesigner.**
+  `td_live` reuses whatever bridge answers on its port, so a study on 9980
+  attached to another session's TouchDesigner and loaded a component there.
+  The study now serves on a port of its own (9987, `TD_STUDY_PORT`). It sets
+  the bridge component's own `Port` parameter in each copy it opens (the
+  component writes that parameter into the environment when it starts, over
+  what `td_live` passes). It refuses to run when a bridge already answers on
+  its port, and gives each port its own host folder, so a TouchDesigner left
+  open by an older run cannot block a new one. Verified: a component and a
+  project studied on 9987 while another TouchDesigner served 9980; tests
+  1,127 passed. `HOW_TO_USE.md` §7 says so.
+
+---
+
 ## [1.20.0] - 2026-12-02 — Custom C++ operators, accurate health & validate checks, sibling study
 
 Found and live-verified on TouchDesigner 2025.33230 while inspecting `PluginBuilder_V2` and `Plugin_FFT`.

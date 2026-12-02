@@ -303,6 +303,10 @@ What to expect:
 
 - **Opening a project runs its scripts.** Open only files you trust; work on
   copies (the script never touches an original).
+- **The study runs its own TouchDesigner on port 9987** (`TD_STUDY_PORT`), never
+  the one you work in on 9980, and refuses to run when a bridge already answers
+  on its port (1.20.1: on 9980 it once loaded a component into another session's
+  TouchDesigner).
 - **Compiled plugins are not in the file.** A C++ custom operator reports that
   its plugin is missing; the network around it still reads.
 - **`loadTox` needs an absolute path.** TouchDesigner resolves a relative one

@@ -60,6 +60,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
+#: The port the study's own TouchDesigner serves its bridge on, apart from anyone's session on
+#: 9980. td_live reuses whatever bridge answers on its port, so a study on 9980 once loaded a
+#: downloaded component into another session's TouchDesigner (2026-12-02). Set before td_live is
+#: imported, which reads the port then. The bridge component has a Port parameter of its own,
+#: which it writes into the environment when it starts (bootstrap.py), so each copy the study
+#: opens gets that parameter set too (`_bridge_on_study_port`).
+STUDY_PORT = os.environ.get("TD_STUDY_PORT", "9987")
+os.environ["TD_MCP_PORT"] = STUDY_PORT
 import td_live  # noqa: E402
 from td_mcp import toe_reader  # noqa: E402
 from td_mcp import toe_writer  # noqa: E402
@@ -247,13 +255,17 @@ def study_toe(path: Path, index: int, out: Path, with_siblings: bool = False) ->
     project = toe_reader.load(str(source))
     parent = "/project1" if project.node("/project1") is not None else next(
         (r for r in project.roots if project.nodes[r].is_comp and r not in ("/local", "/perform")), project.roots[0])
-    made = toe_writer.edit(str(source), [{"op": "insert", "parent": parent, "file": str(WORK / "td_mcp.tox")}],
+    made = toe_writer.edit(str(source), [{"op": "insert", "parent": parent, "file": str(WORK / "td_mcp.tox")},
+                                         _bridge_on_study_port(parent + "/td_mcp")],
                            out=str(folder / "study.toe"))
     if not made.get("ok"):
         print(f"{name}: the bridge could not be inserted: {json.dumps(made, default=str)[:400]}")
         _safe_rmtree(folder)
         return
     os.environ["TD_MCP_TEST_TOE"] = str(folder / "study.toe")
+    if _port_taken(name):
+        _safe_rmtree(folder)
+        return
     try:
         td_live.launch()
     except SystemExit as stop:
@@ -268,13 +280,36 @@ def study_toe(path: Path, index: int, out: Path, with_siblings: bool = False) ->
     _safe_rmtree(folder)
 
 
+def _bridge_on_study_port(bridge: str) -> dict:
+    """The edit that sets the bridge component at `bridge` to serve on the study's port."""
+    return {"op": "set_params", "path": bridge, "params": {"Port": int(STUDY_PORT)}}
+
+
+def _port_taken(name: str) -> bool:
+    """Whether a bridge already answers on the study's port: then the study does not run, rather
+    than load a file into a TouchDesigner it did not start."""
+    if td_live.status() is None:
+        return False
+    print(f"{name}: a TouchDesigner bridge already answers on :{STUDY_PORT}; the study did not run. "
+          f"Close it, or set TD_STUDY_PORT to a free port.")
+    return True
+
+
 def study_toxes(paths: list, out: Path) -> None:
     """Loads each .tox into one host project in turn, dumps it, and destroys it."""
-    host = WORK / "host"
+    if _port_taken("the components"):
+        return
+    # A folder of its own per port: a TouchDesigner left open on an older one keeps its files.
+    host = WORK / f"host-{STUDY_PORT}"
     _safe_rmtree(host)
     shutil.copytree(TEST01, host, ignore=shutil.ignore_patterns("Backup", "Log", "TDImportCache", "__pycache__",
                                                                  "*.[0-9]*.toe"))
-    os.environ["TD_MCP_TEST_TOE"] = str(host / "NewProject.toe")
+    made = toe_writer.edit(str(host / "NewProject.toe"), [_bridge_on_study_port("/project1/td_mcp")],
+                           out=str(host / "study.toe"))
+    if not made.get("ok"):
+        print(f"the host's bridge could not be moved to :{STUDY_PORT}: {json.dumps(made, default=str)[:400]}")
+        return
+    os.environ["TD_MCP_TEST_TOE"] = str(host / "study.toe")
     td_live.launch()
     try:
         for i, path in enumerate(paths):
