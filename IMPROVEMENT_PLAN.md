@@ -1,6 +1,7 @@
 # TD_MCP — Improvement Plan (Ultimate RAG/MCP Server for TouchDesigner)
 
-Status: **Draft plan** · Author: NairoDorian/TD_MCP · Date: 2026-08-15
+Status: **v1.21.0 complete (2026-12-22)** · Author: NairoDorian/TD_MCP · Updated: 2026-12-22
+Latest release summary: see [`CHANGELOG.md`](CHANGELOG.md) and [`UPSTREAM_SYNC_2026-12-22.md`](UPSTREAM_SYNC_2026-12-22.md) (TD 2025.33550 catalog 661 ops / 21,887 pars, 19x faster RAG 51.99s -> 2.74s with k=5 recall 1.000, duplicate chunk ID fix, 37 curated KB op fixes, 10 generators + 4 templates + 6 GLSL patterns validated, 5 new live tools: `edit_custom_parameters`, `search_network`, `reinit_extensions`, `list_dialogs`, `dismiss_dialog`, tool profiles `TD_MCP_TOOL_PROFILE`).
 Companion docs: [`README.md`](README.md), [`ARCHITECTURE.md`](ARCHITECTURE.md),
 [`TD_MCP_Master_Plan.md`](TD_MCP_Master_Plan.md), [`TouchDesigner_MCP_Servers.md`](TouchDesigner_MCP_Servers.md).
 

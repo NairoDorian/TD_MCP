@@ -29,17 +29,21 @@ description: DATs and Python inside TouchDesigner via TD_MCP - text/table DATs, 
 ## Extensions
 - On a COMP: `ext0object` holds the class instantiation as a CONSTANT-mode string,
   e.g. `op('./myExt').module.MyExt(me)` -- not an expression. `ext0name` names it,
-  `ext0promote` exposes capitalised members on the COMP. Pulse `reinitextensions`
-  after editing the class.
+  `ext0promote` exposes capitalised members on the COMP. Call `reinit_extensions`
+  (or pulse `reinitextensions`) after editing the class; broken `__init__` does not
+  raise from `initializeExtensions()` and instead writes to `scriptErrors()`.
 - Capitalised members are promoted (`op('comp').DoThing()`); lowercase stay internal.
 
 ## Custom parameters
-- `comp.appendCustomPage('Controls')` then `page.appendFloat('Speed')` (also
+- Prefer `edit_custom_parameters` (enforces naming + primitive defaults, self-guarded).
+  In Python: `comp.appendCustomPage('Controls')` then `page.appendFloat('Speed')` (also
   `appendInt`, `appendToggle`, `appendMenu`, `appendPulse`, `appendStr`, `appendRGB`,
   `appendXYZ`, `appendOP`, `appendFile` ...). Appenders return a ParGroup: index `[0]`
   to reach the parameter.
 - Names are ONE capital letter then lowercase letters and digits only: `Speed`,
-  `Speed2`, `Gainlow`. TD rejects `speed` AND `MySpeed` (verified 2025.33230).
+  `Speed2`, `Gainlow`. TD rejects `speed` AND `MySpeed` (re-verified 2025.33550).
+- `set_dat_text` supports `mode="replace"|"append"|"patch"` and returns sibling GLSL
+  `shader_errors`. Editing a file-synced DAT writes to disk and re-runs scripts.
 
 ## Values from Python
 - `par.eval()` is the current value; `par.val` is only the constant slot. Assigning

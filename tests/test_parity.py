@@ -121,8 +121,12 @@ def test_tool_meta_schemas_have_real_types():
         assert isinstance(props, dict), name
         for pname, pspec in props.items():
             assert isinstance(pspec, dict), (name, pname)
-            assert pspec.get("type") in ("string", "integer", "number", "object", "array", "boolean"), \
-                (name, pname, pspec)
+            allowed = ("string", "integer", "number", "object", "array", "boolean")
+            ptype = pspec.get("type")
+            if isinstance(ptype, list):
+                assert ptype and all(t in allowed for t in ptype), (name, pname, pspec)
+            else:
+                assert ptype in allowed, (name, pname, pspec)
 
 
 def test_every_live_tool_has_an_explicit_risk_class():
@@ -173,3 +177,26 @@ def test_code_bearing_tools_are_classified_destructive():
 
     for tool in ("execute_python", "bind_parameter_expression", "set_dat_text"):
         assert risk_class(tool) == "DESTRUCTIVE", tool
+
+
+def test_offline_dispatch_matches_listed_tools():
+    """Every advertised offline tool is registered in ``_OFFLINE_DISPATCH``."""
+    import asyncio
+    from td_mcp import server_offline
+
+    listed = {t.name for t in asyncio.run(server_offline._offline_list_tools(None, None)).tools}
+    dispatched = set(server_offline._OFFLINE_DISPATCH)
+    assert listed == dispatched, listed ^ dispatched
+
+
+def test_generate_summary_counts_real_offline_tools():
+    """``generate_summary._count_offline_tools`` counts every ``_tool()`` entry."""
+    import importlib.util
+    from pathlib import Path
+    from td_mcp import server_offline
+
+    spec = importlib.util.spec_from_file_location(
+        "generate_summary", Path(HERE) / "scripts" / "generate_summary.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod._count_offline_tools() == len(server_offline._OFFLINE_DISPATCH)

@@ -119,6 +119,20 @@ re-probed on 2025.33230 before use; the references supplied the questions.
 | **KingRaver/touchme** (no licence: ideas only) | Questions from its probe tables -- glob paths in `op()`, cross-network wiring, destroy-rewires, writes through binds, Script OP errors on no surface, sequence growth -- each answered by our own probe | bridge `path_argument_error`, `_do_connect_nodes`, `_do_delete`, `_write_readback`, `_docked_script_errors`, `_grows_sequence` |
 | **cacheflowe/td-http-api** (no licence: ideas only) | The lead that utility operators (annotations) are invisible to `op()` and `ops()` | bridge `_do_annotate`, `_annotations_in` |
 
+## Sweep of 2026-12-22 — `TD_MCP` v1.21.0 (57 pulled, 2 new)
+
+See `UPSTREAM_SYNC_2026-12-22.md`. All facts were re-probed on TouchDesigner 2025.33550; non-MIT repos supplied ideas only.
+
+| Reference repo | License | Idea adopted (clean-room) | Where it lives |
+|---|---|---|---|
+| **gri-i/tdmcp** | Studied (MIT-safe) | Live network search, extension reinit with `scriptErrors()` check, `set_dat_text` patch mode + GLSL compile feedback, `Momentary` `pulse(frames=1)` check | `bridge/td_mcp_bridge.py`, `td_mcp/server_live.py` |
+| **TouchDesigner/TDMCP** 1.1.64 | Shared Use (ideas only) | Tool `title` metadata, primitive-default guard in `edit_custom_parameters`, synced-DAT write/re-run warning | `td_mcp/server_live.py`, `td_mcp/server_offline.py`, `bridge/td_mcp_bridge.py` |
+| **dylanroscover/Embody** v6.3.23 | Studied (MIT-safe) | HTTP-thread Win32 `list_dialogs` / `dismiss_dialog` (main/viewer protected); verified `run(..., delayMilliSeconds=...)` does not fire while paused on 2025.33550 | `bridge/td_mcp_bridge.py`, `td_mcp/tools/recovery.py` |
+| **dcc-mcp/dcc-mcp-touchdesigner** 0.1.8 | MIT | Bounded capture directory (`td_mcp_captures/`, `TD_MCP_CAPTURE_KEEP`) + `width` downscale | `bridge/td_mcp_bridge.py` |
+| **TouchDesigner/TDMCPSkills** 1.4.5 | Shared Use (ideas only) | Updated TD 2025.33550 skill reminders (own words, catalog-checked) | `skills/td-*` |
+
+Closed from the 2026-09-14 backlog: `list_dialogs` / `dismiss_dialog` (High).
+
 ## Sweep of 2026-11-28 — editing saved files, menus re-measured
 
 See `UPSTREAM_SYNC_2026-11-28.md`. Ideas only; every rule re-measured in

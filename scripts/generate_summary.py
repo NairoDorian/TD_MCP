@@ -110,9 +110,13 @@ explanations.
 """
 
 def _count_offline_tools() -> int:
-    """Count tools registered in the offline server (types.Tool( entries)."""
+    """Count tools registered in the offline server (_tool() entries)."""
     p = Path(__file__).resolve().parent.parent / "td_mcp" / "server_offline.py"
-    return p.read_text(encoding="utf-8", errors="ignore").count("types.Tool(")
+    txt = p.read_text(encoding="utf-8", errors="ignore")
+    start = txt.find("async def _offline_list_tools(")
+    end = txt.find("async def _offline_call_tool(", start) if start >= 0 else -1
+    section = txt[start:end] if start >= 0 and end > start else txt
+    return len(re.findall(r'\b_tool\(\s*["\']td_[a-z0-9_]+["\']', section))
 
 
 def _count_live_tools() -> int:

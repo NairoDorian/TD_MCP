@@ -78,6 +78,10 @@ all of these together:
 | Creating Script/Execute/Expression/GLSL operators | Creates a code host |
 | `exec_node_method` | Calls arbitrary methods |
 | `import_recipe` | Blueprints can carry any of the above |
+| `build_network` | Both `params` and `parameters` keys are inspected by `code_bearing_sources` (closed in v1.21.0) |
+| `reinit_extensions` | Runs extension `__init__` Python code |
+
+`edit_custom_parameters` with `action="remove"` or `"remove_page"` and `dismiss_dialog` are classified `DESTRUCTIVE` and enforce `TD_MCP_MAX_RISK`. Note that `list_dialogs`/`dismiss_dialog` run directly on the HTTP thread so modal dialogs can be inspected/closed when the main thread is blocked, and refuse main windows and floating operator viewers. Never expose an unauthenticated wildcard HTTP bind — TD_MCP binds `127.0.0.1` only with a bearer token.
 | Type-specific filter params (`groupSOP.filter`, `textCOMP.customformatting`, …) | Evaluated as Python on those types |
 
 Detection matches on the **trailing identifier**, so `scriptCHOP`,

@@ -24,3 +24,23 @@ def test_tool_execution_mock():
     assert res["ok"] is False
     assert "error" in res
     print("ok  tool execution handles errors gracefully when bridge is offline")
+
+
+def test_save_and_load_session_accept_dict_and_str(tmp_path, monkeypatch):
+    import bridge.td_mcp_agent as agent
+    monkeypatch.setattr(agent, "SESSION_DIR", str(tmp_path))
+    agent.clear_session_memory()
+    s_path = str(tmp_path / "custom.json")
+    saved = agent._save_session({"session_id": "s1", "path": s_path})
+    assert saved["ok"] is True
+    assert (tmp_path / "custom.json").is_file()
+    agent.clear_session_memory()
+    loaded = agent._load_session({"path": s_path})
+    assert loaded["ok"] is True
+    assert loaded["session_id"] == "custom"
+    # Defensive string compatibility
+    saved2 = agent._save_session("s2")
+    assert saved2["ok"] is True
+    loaded2 = agent._load_session("s2")
+    assert loaded2["ok"] is True
+    assert loaded2["session_id"] == "s2"

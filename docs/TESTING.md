@@ -8,15 +8,16 @@
 >
 > ```bash
 > python scripts/td_live.py launch    # TEST-01, known token (or `deploy` after editing bridge/)
-> python scripts/live_smoke.py        # 17 agent-path checks via an MCP stdio client
+> python scripts/live_smoke.py        # 42 agent-path checks via an MCP stdio client
 > ```
+>
+> Also live-verified on TouchDesigner 2025.33550: `demo_build.py` (9/9), `live_journal.py` (9/9), `live_toe_edit.py` (18/18), and 3 fixed generators (`feedback`, `3d_scene`, `glsl`).
 >
 > Probe a fact live (`td_live.py py "..."`) **before** modelling it in
 > `tests/td_double.py`, and model what TouchDesigner actually did. See
 > [AGENTS.md](../AGENTS.md).
 
-**944+ tests.** `uv run pytest` on a fresh clone, after
-`uv run python -m td_mcp.kb.build_kb`.
+**1,180+ tests** (see CI output / `CHANGELOG.md` for exact release count). On Windows, if `.pytest_cache` or `%TEMP%\pytest-of-<user>` hits ACL restrictions, pass `-o cache_dir=<tmp> --basetemp=<tmp>`. `uv run pytest` runs on a fresh clone after `uv run python -m td_mcp.kb.build_kb`.
 
 ```bash
 uv pip install -e ".[test]"

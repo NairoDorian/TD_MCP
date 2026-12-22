@@ -1,12 +1,14 @@
 # Tool reference
 
-**120 tools across two servers.** They are deliberately split, because they
+**128 tools across two servers.** They are deliberately split, because they
 have different requirements and different risks.
 
 | Server | Tools | Needs TouchDesigner | What it is |
 |---|---|---|---|
-| `td-mcp-offline` | 63 | No | Documentation, RAG, network authoring, validation, scoring, planning, reading saved `.toe`/`.tox` files |
-| `td-mcp-live` | 57 | Yes | Everything that touches a running session |
+| `td-mcp-offline` | 66 | No | Documentation, RAG, network authoring, validation, scoring, planning, reading saved `.toe`/`.tox` files |
+| `td-mcp-live` | 62 | Yes | Everything that touches a running session (61 bridge handlers + `get_non_default_params`) |
+
+Set `TD_MCP_TOOL_PROFILE=core|build|full` (default `full`) on either server to trim the advertised tool list for smaller context windows.
 
 Register only the offline server if you want documentation and offline
 authoring without exposing a live session.
@@ -43,7 +45,7 @@ max-risk policy admit code it meant to block.
 
 ---
 
-## Live server — 57 tools
+## Live server — 62 tools
 
 Everything below requires the bridge component running inside TouchDesigner.
 See [TOUCHDESIGNER_COMPONENT.md](TOUCHDESIGNER_COMPONENT.md).
@@ -127,7 +129,9 @@ numbers answers that badly and expensively. Every reader reduces by default.
 | `read_dat` | READ_ONLY | per-column stats + first/last rows | `format="rows"` |
 | `read_pop` | READ_ONLY | attribute metadata; values gated on point count | `format="values"` |
 | `read_top` | READ_ONLY | width/height | — |
-| `set_dat_text` | **DESTRUCTIVE** | Optimistic concurrency via `expected_sha256` | — |
+| `set_dat_text` | **DESTRUCTIVE** | Replace, append, or patch (`mode="replace"|"append"|"patch"`, `find`/`replace`); optimistic concurrency via `expected_sha256`; attaches sibling GLSL `shader_errors`. Editing a file-synced DAT writes to disk and re-runs attached scripts. |
+| `edit_custom_parameters` | WRITE_ADDITIVE / **DESTRUCTIVE** | `list \| add \| update \| remove \| remove_page` on COMP custom parameters (`^[A-Z][a-z0-9]*$`, primitive defaults only). `remove`/`remove_page` are DESTRUCTIVE. |
+| `reinit_extensions` | WRITE_CHECKPOINT | Calls `initializeExtensions()` and checks `scriptErrors()` (gated by `TD_MCP_ALLOW_EXEC=1`, self-guarded). |
 
 > **`read_pop` will refuse a large POP.** `POP.points(attr, start, count)`
 > accepts both slicing arguments and **ignores them** — TouchDesigner returns
@@ -140,7 +144,7 @@ numbers answers that badly and expensively. Every reader reduces by default.
 
 | Tool | Risk | Notes |
 |---|---|---|
-| `capture_viewport` | READ_ONLY | PNG + `is_black` / `is_flat` verdict. Single frame. Returns a real MCP **image block** a client can render, not base64 in the text. |
+| `capture_viewport` | READ_ONLY | Unique PNG under `<temp>/td_mcp_captures/capture_<hex>.png` (pruned via `TD_MCP_CAPTURE_KEEP=30`) + `is_black` / `is_flat` verdict; optional TOP `width` downscale (`cv2`). Returns a real MCP **image block**. |
 | `observe` | READ_ONLY | Still **plus** motion: `is_static` across N frames. |
 
 > A network that renders one correct frame and then freezes is structurally
@@ -155,6 +159,9 @@ numbers answers that badly and expensively. Every reader reduces by default.
 | Tool | Risk | Notes |
 |---|---|---|
 | `list_nodes`, `find_nodes`, `get_node` | READ_ONLY | |
+| `search_network` | READ_ONLY | Zero-cook regex search across `name`, `comment`, `par`, `dat`, and `tags` (BFS walk, depth & `max_hits` capped). |
+| `list_dialogs` | READ_ONLY | HTTP-thread Win32 `EnumWindows` list of non-main, non-viewer dialog windows for TD's PID (works when a modal dialog stalls the main thread). |
+| `dismiss_dialog` | **DESTRUCTIVE** | HTTP-thread Win32 `PostMessageW` (`close \| ok \| cancel`); refuses main windows and floating viewers. |
 | `scan_network` | READ_ONLY | Non-default params + errors per node, depth-capped. |
 | `map_network` | READ_ONLY | Graphviz DOT of connections, positions, topology. |
 | `get_connections` | READ_ONLY | |
@@ -241,7 +248,7 @@ four different operators.
 Read a `.toe` or `.tox` **with TouchDesigner closed**. The file is copied into
 `~/.td_mcp/cache/toe/` (keyed by its SHA-256) and expanded there with
 TouchDesigner's own `toeexpand`; the original is never touched. The reader's
-grammar was measured on 2025.33230 over all 768 components that ship with the
+grammar was measured on 2025.33230 (catalog now updated on 2025.33550) over all 768 components that ship with the
 install. See [PROJECT_FILES.md](PROJECT_FILES.md).
 
 | Tool | Notes |

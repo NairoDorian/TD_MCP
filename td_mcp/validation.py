@@ -23,14 +23,13 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 # Connection-family compatibility: which source families may feed which targets.
-# (TOP feeds TOP/COMP, CHOP feeds CHOP/SOP-DAT/COMP, etc.) Empty set = any.
 _COMPAT: Dict[str, set] = {
-    "TOP": {"TOP", "COMP", "DAT"},
-    "CHOP": {"CHOP", "SOP", "DAT", "COMP"},
-    "SOP": {"SOP", "COMP", "DAT"},
+    "TOP": {"TOP", "COMP"},
+    "CHOP": {"CHOP", "COMP"},
+    "SOP": {"SOP", "COMP"},
     "DAT": {"DAT", "COMP"},
-    "POP": {"POP", "COMP", "SOP"},
-    "COMP": {"COMP", "TOP"},
+    "POP": {"POP", "COMP"},
+    "COMP": {"COMP"},
 }
 
 try:
@@ -150,7 +149,7 @@ def validate_build(desc: Dict[str, Any], strict: bool = False) -> Dict[str, Any]
             continue
         schema = _catalog.schema(ot)
         tuplets = _catalog.tuplets(ot)
-        params = op.get("parameters") or {}
+        params = {**(op.get("params") or {}), **(op.get("parameters") or {})}
         for pname, val in params.items():
             if pname in schema:
                 info = schema[pname]
@@ -207,15 +206,26 @@ def validate_build(desc: Dict[str, Any], strict: bool = False) -> Dict[str, Any]
             findings.append(_f("logical", "warning", "SELF_LOOP",
                                f"{e['from']} connects to itself", target=e["from"]))
 
-    # ---- Stage 5: td_rules (family compatibility) ------------------------
+    # ---- Stage 5: td_rules (family compatibility + input bounds) ---------
     for e in edge_list:
-        sf = _family_of(by_name.get(e["from"], {}).get("type")) if e["from"] in by_name else None
-        tf = _family_of(by_name.get(e["to"], {}).get("type")) if e["to"] in by_name else None
+        src_op = by_name.get(e["from"]) if e["from"] in by_name else None
+        dst_op = by_name.get(e["to"]) if e["to"] in by_name else None
+        sf = _family_of(src_op.get("type")) if src_op else None
+        tf = _family_of(dst_op.get("type")) if dst_op else None
         if sf and tf:
             allowed = _COMPAT.get(sf)
             if allowed is not None and tf not in allowed:
                 findings.append(_f("td_rules", "error", "FAMILY_MISMATCH",
                                    f"{e['from']} ({sf}) -> {e['to']} ({tf}) incompatible",
+                                   target=e["to"]))
+        if dst_op and _catalog.available():
+            dst_ot = _catalog.resolve_op_type(dst_op.get("type")) if dst_op.get("type") else None
+            info = _catalog.op_info(dst_ot) if dst_ot else None
+            max_in = info.get("max_inputs") if info else None
+            to_in = e.get("to_input", 0)
+            if max_in is not None and isinstance(to_in, int) and to_in >= max_in:
+                findings.append(_f("td_rules", "error", "INPUT_OUT_OF_RANGE",
+                                   f"{e['to']} ({dst_ot}) accepts at most {max_in} input(s); got input index {to_in}",
                                    target=e["to"]))
 
     errors = [f for f in findings if f["severity"] == "error"]
@@ -413,7 +423,7 @@ def analyze_build(desc: Dict[str, Any]) -> Dict[str, Any]:
                                target=nm))
 
         # Broken file dependencies.
-        for pname, pval in (op.get("parameters") or {}).items():
+        for pname, pval in {**(op.get("params") or {}), **(op.get("parameters") or {})}.items():
             if not isinstance(pval, str) or not pval:
                 continue
             low = pname.lower()
@@ -466,8 +476,8 @@ def diff_networks(a: Dict[str, Any], b: Dict[str, Any]) -> Dict[str, Any]:
     for n in a_ops:
         if n not in b_ops:
             continue
-        pa = a_ops[n].get("parameters") or {}
-        pb = b_ops[n].get("parameters") or {}
+        pa = {**(a_ops[n].get("params") or {}), **(a_ops[n].get("parameters") or {})}
+        pb = {**(b_ops[n].get("params") or {}), **(b_ops[n].get("parameters") or {})}
         param_deltas = {}
         for k in set(pa) | set(pb):
             va, vb = pa.get(k), pb.get(k)

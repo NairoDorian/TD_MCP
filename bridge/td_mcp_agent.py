@@ -1,4 +1,4 @@
-"""td_mcp_agent â€” run an autonomous building agent directly inside TouchDesigner.
+"""td_mcp_agent — run an autonomous building agent directly inside TouchDesigner.
 
 This script runs a zero-dependency OpenAI-compatible agent loop (supporting
 Gemini, Ollama, and OpenAI). It allows a Text DAT inside TouchDesigner to
@@ -6,7 +6,7 @@ send natural-language requests, get tool-calling decisions from the model,
 and execute those decisions locally via the bridge.
 
 New in v2.0:
-- Task planning & decomposition (plan â†’ execute â†’ verify â†’ replan)
+- Task planning & decomposition (plan → execute → verify → replan)
 - Interactive clarification (asks questions when ambiguous)
 - Session memory & persistence (save/load session state)
 - Parallel tool execution for independent operations
@@ -812,6 +812,92 @@ TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
+            "name": "edit_custom_parameters",
+            "description": "List, add, update, or remove custom parameters/pages on a COMP (names match ^[A-Z][a-z0-9]*$, primitive defaults only).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "COMP path"},
+                    "action": {"type": "string", "enum": ["list", "add", "update", "remove", "remove_page"]},
+                    "page": {"type": "string"},
+                    "name": {"type": "string"},
+                    "style": {"type": "string"},
+                    "label": {"type": "string"},
+                    "default": {"type": ["number", "string", "boolean"]},
+                    "val": {"type": ["number", "string", "boolean"]},
+                    "min": {"type": "number"},
+                    "max": {"type": "number"},
+                    "menu_names": {"type": "array", "items": {"type": "string"}},
+                    "menu_labels": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["path", "action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_network",
+            "description": "Zero-cook search across operator names, comments, parameters, DAT text, and tags under path.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "pattern": {"type": "string"},
+                    "scope": {"type": "string", "enum": ["all", "name", "comment", "par", "dat", "tags"]},
+                    "depth": {"type": "integer"},
+                    "ignore_case": {"type": "boolean"},
+                    "max_hits": {"type": "integer"}
+                },
+                "required": ["pattern"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "reinit_extensions",
+            "description": "Call initializeExtensions() on a COMP and report any scriptErrors(). Requires TD_MCP_ALLOW_EXEC=1.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "COMP path"}
+                },
+                "required": ["path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_dialogs",
+            "description": "List non-main, non-viewer dialog windows owned by this TouchDesigner process (runs on HTTP thread even when main thread is stalled).",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "dismiss_dialog",
+            "description": "Post close/ok/cancel to a modal dialog owned by this TouchDesigner process (runs on HTTP thread; refuses main window and viewers).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "hwnd": {"type": "integer"},
+                    "title": {"type": "string"},
+                    "action": {"type": "string", "enum": ["close", "ok", "cancel"]}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "pulse_parameter",
             "description": "Pulse a pulse-type parameter (reset, reload, start).",
             "parameters": {
@@ -894,7 +980,10 @@ TOOLS_SCHEMA = [
                 "properties": {
                     "path": {"type": "string", "description": "Path to the DAT"},
                     "text": {"type": "string", "description": "Text to write"},
-                    "expected_sha256": {"type": "string", "description": "Optional SHA-256 of current text for CAS"}
+                    "expected_sha256": {"type": "string", "description": "Optional SHA-256 of current text for CAS"},
+                    "mode": {"type": "string", "enum": ["replace", "append", "patch"]},
+                    "find": {"type": "string", "description": "Substring to replace when mode='patch'"},
+                    "replace": {"type": "string", "description": "Replacement text when mode='patch'"}
                 },
                 "required": ["path", "text"]
             }
@@ -1019,7 +1108,8 @@ TOOLS_SCHEMA = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Optional output file path (defaults to temp dir)"}
+                    "session_id": {"type": "string", "description": "Optional session ID"},
+                    "path": {"type": "string", "description": "Optional output file path"}
                 }
             }
         }
@@ -1032,9 +1122,9 @@ TOOLS_SCHEMA = [
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "session_id": {"type": "string", "description": "Session ID to load"},
                     "path": {"type": "string", "description": "Path to the session file"}
-                },
-                "required": ["path"]
+                }
             }
         }
     },
@@ -1420,19 +1510,36 @@ def _ask_clarification(args):
 
 def _save_session(args):
     """Save current session to disk."""
+    if isinstance(args, str):
+        args = {"session_id": args}
+    elif not isinstance(args, dict):
+        args = {}
     session_id = args.get("session_id")
+    path = args.get("path")
     memory = get_session_memory(session_id)
+    if path:
+        memory.path = path
     memory.save()
     return {"ok": True, "session_id": memory.session_id, "path": memory.path}
 
 
 def _load_session(args):
     """Load a session from disk."""
+    if isinstance(args, str):
+        args = {"session_id": args}
+    elif not isinstance(args, dict):
+        args = {}
     session_id = args.get("session_id")
-    if not session_id:
-        return {"ok": False, "error": "session_id required"}
+    path = args.get("path")
+    if not session_id and not path:
+        return {"ok": False, "error": "session_id or path required"}
     try:
+        if path and not session_id:
+            session_id = os.path.splitext(os.path.basename(path))[0]
         memory = get_session_memory(session_id)
+        if path:
+            memory.path = path
+            memory._load()
         return {"ok": True, "session_id": memory.session_id, "history": memory.history, "context": memory.context}
     except Exception as e:
         return {"ok": False, "error": f"Failed to load session: {e}"}
@@ -1634,6 +1741,8 @@ def chat(prompt, provider="gemini", api_key=None, model=None, base_url=None,
             break
 
         # Process each tool call sequentially
+        step_calls = []
+        step_results = []
         for tool_call in tool_calls:
             tc_id = tool_call.get("id")
             fn = tool_call.get("function", {})
@@ -1673,9 +1782,9 @@ def chat(prompt, provider="gemini", api_key=None, model=None, base_url=None,
             elif name == "execute_parallel":
                 res = _execute_parallel(args, port=port, auth_token=auth_token)
             elif name == "save_session":
-                res = _save_session(args.get("session_id"))
+                res = _save_session(args)
             elif name == "load_session":
-                res = _load_session(args.get("session_id"))
+                res = _load_session(args)
             else:
                 # Use error recovery for bridge tools
                 res = _execute_with_recovery(name, args, port=port, auth_token=auth_token)
@@ -1684,6 +1793,9 @@ def chat(prompt, provider="gemini", api_key=None, model=None, base_url=None,
             # Record macro step if recording
             if _MACRO_RECORDER.recording:
                 _MACRO_RECORDER.record(name, args)
+
+            step_calls.append({"name": name, "arguments": arguments_str})
+            step_results.append({"name": name, "result": res})
 
             # Append tool response
             messages.append({
@@ -1694,9 +1806,7 @@ def chat(prompt, provider="gemini", api_key=None, model=None, base_url=None,
             })
 
         # Persist session after each step
-        memory.add_interaction(prompt if step == 0 else "", 
-                               [{"name": tc.get("function", {}).get("name"), "arguments": tc.get("function", {}).get("arguments", "{}")} for tc in tool_calls],
-                               [{"name": name, "result": res} for name, res in zip([tc.get("function", {}).get("name") for tc in tool_calls], [res])])
+        memory.add_interaction(prompt if step == 0 else "", step_calls, step_results)
         memory.save()
 
     # Save final session state

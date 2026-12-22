@@ -23,11 +23,31 @@ def _clean(text):
     return re.sub(r"\s+", " ", text.strip())
 
 
+_JSON_CACHE = {}
+
+
 def _load(path):
-    if not os.path.exists(path):
+    try:
+        st = os.stat(path)
+    except OSError:
         return None
+    key = (os.path.abspath(path), st.st_mtime_ns, st.st_size)
+    hit = _JSON_CACHE.get(key)
+    if hit is not None:
+        return hit
     with open(path, encoding="utf-8") as fh:
-        return json.load(fh)
+        data = json.load(fh)
+    # Keep cache bounded to the latest version of each path.
+    abs_p = key[0]
+    for old_k in [k for k in _JSON_CACHE if k[0] == abs_p]:
+        del _JSON_CACHE[old_k]
+    _JSON_CACHE[key] = data
+    return data
+
+
+def clear_cache():
+    """Drop cached corpus JSON files."""
+    _JSON_CACHE.clear()
 
 
 def parse_build(version):

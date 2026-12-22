@@ -250,6 +250,11 @@ being fixed.
 4. Clean but suspicious? `observe` — it may be frozen.
 5. Never trust a scanner that reports zero errors without having read
    `script_errors`.
+6. After editing an extension DAT, call `reinit_extensions` (broken `__init__`
+   does not raise — errors land in `scriptErrors()`). Editing a shader DAT via
+   `set_dat_text` also returns sibling GLSL `shader_errors`.
+7. If requests stall on a modal dialog, call `list_dialogs` / `dismiss_dialog`
+   (they run on the HTTP thread).
 
 ---
 

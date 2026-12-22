@@ -246,6 +246,52 @@ async def live() -> None:
                 check("live: describe_op_type lists sequence blocks a fresh instance hides",
                       [p["name"] for p in seq.get("parameters", [])] == ["pt0posx", "pt0posy", "pt0posz"],
                       seq)
+                # Wave 18 / v1.21.0 checks
+                cp_add = _text(await s.call_tool("edit_custom_parameters", {
+                    "path": SCRATCH, "action": "add", "page": "Smoke",
+                    "name": "Gain", "style": "Float", "default": 0.75, "min": 0.0, "max": 2.0}))
+                cp_list = _text(await s.call_tool("edit_custom_parameters", {
+                    "path": SCRATCH, "action": "list"}))
+                cp_upd = _text(await s.call_tool("edit_custom_parameters", {
+                    "path": SCRATCH, "action": "update", "name": "Gain", "val": 1.5}))
+                cp_rm = _text(await s.call_tool("edit_custom_parameters", {
+                    "path": SCRATCH, "action": "remove", "name": "Gain"}))
+                cp_rmp = _text(await s.call_tool("edit_custom_parameters", {
+                    "path": SCRATCH, "action": "remove_page", "page": "Smoke"}))
+                check("live: edit_custom_parameters full lifecycle",
+                      cp_add.get("ok") and cp_list.get("ok") and cp_upd.get("ok")
+                      and cp_rm.get("ok") and cp_rmp.get("ok"),
+                      {"add": cp_add, "upd": cp_upd, "rm": cp_rm, "rmp": cp_rmp})
+                await s.call_tool("create_node", {"path": SCRATCH, "type": "textDAT", "name": "smoke_dat"})
+                dat_rep = _text(await s.call_tool("set_dat_text", {
+                    "path": SCRATCH + "/smoke_dat", "text": "alpha beta gamma", "mode": "replace"}))
+                dat_pat = _text(await s.call_tool("set_dat_text", {
+                    "path": SCRATCH + "/smoke_dat", "text": "", "mode": "patch",
+                    "find": "beta", "replace": "delta_needle"}))
+                check("live: set_dat_text mode=patch works",
+                      dat_rep.get("ok") and dat_pat.get("ok") and dat_pat.get("mode") == "patch",
+                      {"rep": dat_rep, "pat": dat_pat})
+                sn = _text(await s.call_tool("search_network", {
+                    "path": SCRATCH, "pattern": "delta_needle", "scope": "dat"}))
+                check("live: search_network finds patched DAT text",
+                      sn.get("ok") and sn.get("count", 0) >= 1, sn)
+                await s.call_tool("create_node", {"path": SCRATCH, "type": "baseCOMP", "name": "ext_host"})
+                reinit = _text(await s.call_tool("reinit_extensions", {"path": SCRATCH + "/ext_host"}))
+                check("live: reinit_extensions succeeds on clean COMP",
+                      reinit.get("ok") is True and not reinit.get("errors"), reinit)
+                dlgs = _text(await s.call_tool("list_dialogs", {}))
+                check("live: list_dialogs runs cleanly on HTTP thread",
+                      dlgs.get("ok") is True and isinstance(dlgs.get("dialogs"), list), dlgs)
+                top_cap = await s.call_tool("capture_viewport", {
+                    "path": SCRATCH + "/noise1", "width": 320})
+                tmeta = _text(top_cap)
+                check("live: TOP capture_viewport uses td_mcp_captures with width=320",
+                      tmeta.get("ok") and "td_mcp_captures" in (tmeta.get("file") or ""), tmeta)
+                res_proj = await s.read_resource("td://project/")
+                res_txt = res_proj.contents[0].text if res_proj.contents else "{}"
+                res_data = json.loads(res_txt)
+                check("live: td://project/ resource reads project metadata",
+                      isinstance(res_data, dict) and res_data.get("ok") is not False, res_data)
             finally:
                 done = _text(await s.call_tool("delete_node", {"path": SCRATCH}))
                 check("live: cleanup", done.get("ok"), done)

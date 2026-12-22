@@ -142,8 +142,15 @@ class FakePar:
     def tupletName(self) -> str:
         return getattr(self, "_tuplet_name", None) or self.name
 
-    def pulse(self):
+    def pulse(self, frames=None):
         self.pulses = getattr(self, "pulses", 0) + 1
+
+    def destroy(self):
+        if self.owner is not None:
+            self.owner.par._pars.pop(self.name, None)
+        page = getattr(self, "page", None)
+        if page is not None and self in page.pars:
+            page.pars.remove(self)
 
     @val.setter
     def val(self, v):
@@ -218,7 +225,7 @@ class FakePage:
 
     def _append(self, name, label=None, default=0, style="Float"):
         par = self.owner.par._add(
-            FakePar(name, default, default, style=style))
+            FakePar(name, default, default, style=style, owner=self.owner))
         par.label = label or name
         par.page = self
         self.pars.append(par)
@@ -238,6 +245,59 @@ class FakePage:
 
     def appendPulse(self, name, label=None, **kw):
         return self._append(name, label, None, "Pulse")
+
+    def appendMomentary(self, name, label=None, **kw):
+        return self._append(name, label, 0, "Momentary")
+
+    def appendMenu(self, name, label=None, **kw):
+        return self._append(name, label, "", "Menu")
+
+    def appendStrMenu(self, name, label=None, **kw):
+        return self._append(name, label, "", "StrMenu")
+
+    def appendFile(self, name, label=None, **kw):
+        return self._append(name, label, "", "File")
+
+    def appendFolder(self, name, label=None, **kw):
+        return self._append(name, label, "", "Folder")
+
+    def appendRGB(self, name, label=None, **kw):
+        out = []
+        for sfx in ("r", "g", "b"):
+            p = self._append(name + sfx, label, 0.0, "RGB")[0]
+            p._tuplet_name = name
+            out.append(p)
+        return out
+
+    def appendRGBA(self, name, label=None, **kw):
+        out = []
+        for sfx in ("r", "g", "b", "a"):
+            p = self._append(name + sfx, label, 0.0, "RGBA")[0]
+            p._tuplet_name = name
+            out.append(p)
+        return out
+
+    def appendXY(self, name, label=None, **kw):
+        out = []
+        for sfx in ("x", "y"):
+            p = self._append(name + sfx, label, 0.0, "XY")[0]
+            p._tuplet_name = name
+            out.append(p)
+        return out
+
+    def appendXYZ(self, name, label=None, **kw):
+        out = []
+        for sfx in ("x", "y", "z"):
+            p = self._append(name + sfx, label, 0.0, "XYZ")[0]
+            p._tuplet_name = name
+            out.append(p)
+        return out
+
+    def destroy(self):
+        for p in list(self.pars):
+            p.destroy()
+        if self in self.owner.customPages:
+            self.owner.customPages.remove(self)
 
 
 #: Parameters TouchDesigner gives an operator on creation, transcribed from the
@@ -588,6 +648,19 @@ class FakeOP:
     @property
     def isCOMP(self) -> bool:
         return self.family == "COMP"
+
+    @property
+    def customPars(self):
+        out = []
+        for pg in self.customPages:
+            out.extend(pg.pars)
+        return out
+
+    def initializeExtensions(self):
+        hook = getattr(self, "_on_init_extensions", None)
+        if hook is not None:
+            return hook()
+        return None
 
     @property
     def seq(self):

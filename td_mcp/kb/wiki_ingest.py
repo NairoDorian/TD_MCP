@@ -64,7 +64,15 @@ _MODIFIED_RE = re.compile(
 # env override, TD install OfflineHelp mirrors, then a sibling "TD HELP" dump
 # next to the repo checkout (common local layout).
 def default_roots():
+    import glob as _glob
     roots = [os.environ.get("TD_MCP_WIKI_ROOT", "")]
+    # Discover versioned Windows installs newest-first (e.g. TouchDesigner.2025.33550)
+    # before unversioned/legacy paths or a sibling "TD HELP" snapshot.
+    versioned = sorted(
+        _glob.glob(r"C:\Program Files\Derivative\TouchDesigner*\Samples\Learn\OfflineHelp\https.docs.derivative.ca"),
+        reverse=True,
+    )
+    roots += versioned
     roots += [
         r"C:\Program Files\Derivative\TouchDesigner\Samples\Learn\OfflineHelp\https.docs.derivative.ca",
         r"C:\Program Files\Derivative\TouchDesigner.099\Samples\Learn\OfflineHelp\https.docs.derivative.ca",
@@ -74,7 +82,11 @@ def default_roots():
     for up in (3, 4, 5):
         if len(here.parents) > up:
             roots.append(str(here.parents[up] / "TD HELP"))
-    return [r for r in roots if r]
+    out = []
+    for r in roots:
+        if r and r not in out:
+            out.append(r)
+    return out
 
 
 def find_root(explicit=None):

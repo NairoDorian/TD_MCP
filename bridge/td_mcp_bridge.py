@@ -425,6 +425,7 @@ _SELF_GUARDED = {
     "build_network": ("target_parent", False),
     "restore_network": ("target_parent", False),
     "edit_custom_parameters": ("path", False),
+    "reinit_extensions": ("path", False),
     "annotate": ("path", False),
     # Unfenced before 1.17: build_and_verify creates in `path`, the rest move,
     # recolour or comment an operator -- the bridge's own included.
@@ -443,15 +444,19 @@ _RISK = {
     "exec_node_method": "DESTRUCTIVE", "execute_python": "DESTRUCTIVE",
     "set_dat_text": "DESTRUCTIVE",
     "clear_script_errors": "WRITE_CHECKPOINT",
+    "reinit_extensions": "WRITE_CHECKPOINT",
+    "dismiss_dialog": "DESTRUCTIVE",
     "capture_viewport": "READ_ONLY", "describe_op_type": "READ_ONLY",
     "describe_td_tools": "READ_ONLY", "diff_chop": "READ_ONLY", "find_nodes": "READ_ONLY",
     "get_connections": "READ_ONLY", "get_errors": "READ_ONLY", "get_node": "READ_ONLY",
     "get_parameter_info": "READ_ONLY", "get_parameters": "READ_ONLY",
     "get_performance": "READ_ONLY", "get_resource": "READ_ONLY", "health": "READ_ONLY",
+    "list_dialogs": "READ_ONLY",
     "list_nodes": "READ_ONLY", "map_network": "READ_ONLY", "observe": "READ_ONLY",
     "project_info": "READ_ONLY", "read_chop": "READ_ONLY", "read_dat": "READ_ONLY",
     "read_pop": "READ_ONLY", "read_top": "READ_ONLY", "scan_network": "READ_ONLY",
-    "screenshot": "READ_ONLY", "ui_state": "READ_ONLY", "validate_network": "READ_ONLY",
+    "screenshot": "READ_ONLY", "search_network": "READ_ONLY",
+    "ui_state": "READ_ONLY", "validate_network": "READ_ONLY",
 }
 _RISK_ORDER = ("READ_ONLY", "WRITE_ADDITIVE", "WRITE_CHECKPOINT", "DESTRUCTIVE")
 
@@ -464,6 +469,8 @@ def effective_risk(tool, args=None):
     if tool == "annotate" and str(a.get("action", "")).lower() == "delete":
         return "DESTRUCTIVE"
     if tool == "save_tox" and a.get("overwrite"):
+        return "DESTRUCTIVE"
+    if tool == "edit_custom_parameters" and str(a.get("action", "")).lower() in ("remove", "remove_page"):
         return "DESTRUCTIVE"
     return _RISK.get(tool, "WRITE_ADDITIVE")
 
@@ -896,19 +903,32 @@ def _run_tool(tool, args):
     return result
 
 
+_HTTP_THREAD_TOOLS = {"list_dialogs", "dismiss_dialog"}
+
+
 def _invoke(tool, args):
     """Run a tool on the main thread, whatever thread this is called from.
 
-    A multi-frame tool (non-TOP capture) instead runs here on the calling
-    thread and marshals each step itself -- it has to let frames pass.
+    HTTP-thread tools (dialog inspection/dismissal) bypass the main thread so
+    they still answer when a modal dialog blocks TD's frame loop. Multi-frame
+    tools marshal each step themselves so frames can pass.
     """
-    multi = _MULTI_FRAME_TOOLS.get(tool)
-    if multi is not None and not on_main_thread():
-        refused = policy_refusal(tool, args or {}) or path_argument_error(tool, args or {})
+    a = args or {}
+    if tool in _HTTP_THREAD_TOOLS:
+        refused = policy_refusal(tool, a)
         if refused is not None:
             return _wrap(refused)
-        return multi(args or {})
-    return _call_on_main(_run_tool, tool, args or {})
+        fn = _DISPATCH.get(tool)
+        if fn is None:
+            return _wrap({"ok": False, "error": f"unknown tool: {tool}"})
+        return _wrap(fn(a))
+    multi = _MULTI_FRAME_TOOLS.get(tool)
+    if multi is not None and not on_main_thread():
+        refused = policy_refusal(tool, a) or path_argument_error(tool, a)
+        if refused is not None:
+            return _wrap(refused)
+        return multi(a)
+    return _call_on_main(_run_tool, tool, a)
 
 
 def _tool_description(name):
@@ -953,7 +973,7 @@ def _ws_push(event):
 # version lets the live server say so on the first call instead. Keep in sync
 # with pyproject.toml [project].version -- scripts/check_bridge_stale.py fails
 # CI when they diverge.
-BRIDGE_VERSION = "1.20.1"
+BRIDGE_VERSION = "1.21.0"
 
 
 # Server identity lives ON THE SERVER OBJECT (td_mcp_started_at / td_mcp_version),
@@ -4044,8 +4064,9 @@ def _do_build_network(spec, target_parent=None, replace=False):
     if not ALLOW_EXEC:
         sources = []
         for s in specs:
+            merged_params = {**(s.get("params") or {}), **(s.get("parameters") or {})}
             sources.extend("%s on %s" % (f, s.get("name")) for f in code_bearing_sources(
-                op_type=s.get("type"), params=s.get("parameters"), text=s.get("text")))
+                op_type=s.get("type"), params=merged_params, text=s.get("text")))
         if sources:
             return code_route_denied("build_network", sources[:10])
     parent = _op(target_parent) if target_parent else _current_parent()
@@ -4083,7 +4104,7 @@ def _do_build_network(spec, target_parent=None, replace=False):
         if node is None:
             continue
         entry = report[s["name"]]
-        params = s.get("parameters") or s.get("params") or {}
+        params = {**(s.get("params") or {}), **(s.get("parameters") or {})}
         if params:
             res = _do_set_parameters(node.path, params)
             if not res.get("ok"):
@@ -4852,9 +4873,72 @@ _MULTI_FRAME_TOOLS = {"capture_viewport": _capture_any_family,
                       "screenshot": lambda a: _screenshot(a)}
 
 
-def _do_capture_viewport(path, detail="normal"):
-    """Save a TOP/viewer to a PNG and compute a quality verdict."""
+def _capture_dir():
     import tempfile
+    d = os.path.join(tempfile.gettempdir(), "td_mcp_captures")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _prune_captures(cap_dir, protect=None):
+    try:
+        keep = max(1, int(os.environ.get("TD_MCP_CAPTURE_KEEP", "30")))
+    except ValueError:
+        keep = 30
+    protect_abs = os.path.abspath(protect) if protect else None
+    try:
+        files = []
+        for fn in os.listdir(cap_dir):
+            if fn.startswith("capture_") and fn.endswith(".png"):
+                full = os.path.join(cap_dir, fn)
+                if protect_abs and os.path.abspath(full) == protect_abs:
+                    continue
+                try:
+                    files.append((os.path.getmtime(full), full))
+                except OSError:
+                    pass
+        allowed_others = max(0, keep - (1 if protect_abs else 0))
+        if len(files) > allowed_others:
+            files.sort(key=lambda x: x[0])
+            for _mt, old in files[:len(files) - allowed_others]:
+                try:
+                    os.remove(old)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def _downscale_png_width(path, target_width):
+    """Resize PNG in place preserving aspect ratio when wider than target_width."""
+    try:
+        tw = int(target_width)
+    except (TypeError, ValueError):
+        return None
+    if tw <= 0:
+        return None
+    try:
+        import cv2
+    except Exception:  # noqa: BLE001
+        return "cv2 not available; saved at full resolution"
+    try:
+        img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+        if img is None:
+            return "could not read saved capture for downscaling"
+        h, w = img.shape[:2]
+        if w <= tw:
+            return None
+        th = max(1, int(round(h * (tw / float(w)))))
+        resized = cv2.resize(img, (tw, th), interpolation=cv2.INTER_AREA)
+        if not cv2.imwrite(path, resized):
+            return "cv2 failed to write downscaled capture"
+        return None
+    except Exception as exc:  # noqa: BLE001
+        return "downscale skipped: %s" % exc
+
+
+def _do_capture_viewport(path, detail="normal", width=None):
+    """Save a TOP/viewer to a unique PNG and compute a quality verdict."""
     node = _op(path)
     if node is None:
         return {"ok": False, "error": "not found"}
@@ -4867,11 +4951,14 @@ def _do_capture_viewport(path, detail="normal"):
                 "error": "%s is a %s: capturing it needs a few frames, so call "
                          "capture_viewport directly, not inside batch" % (node.path, family)}
     _force_cook(node)
-    out = os.path.join(tempfile.gettempdir(), "td_mcp_capture.png")
+    cap_dir = _capture_dir()
+    out = os.path.join(cap_dir, "capture_%s.png" % secrets.token_hex(6))
     try:
         node.save(out)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"capture failed: {e}"}
+    note = _downscale_png_width(out, width) if width else None
+    _prune_captures(cap_dir, protect=out)
     verdict = {"is_black": None, "is_flat": None}
     try:
         arr = node.numpyArray()
@@ -4884,6 +4971,8 @@ def _do_capture_viewport(path, detail="normal"):
     except Exception:  # noqa: BLE001
         pass
     res = {"ok": True, "file": out, "verdict": verdict}
+    if note:
+        res["note"] = note
     if detail == "brief":
         return {"ok": True, "verdict": verdict}
     return res
@@ -5416,47 +5505,108 @@ def _do_read_dat(path, rows=10, format="stats"):
             "rows": edges["rows"], "elided": edges["elided"]}
 
 
-def _do_set_dat_text(path, text, expected_sha256=None):
-    """Set a DAT's text, optionally guarded by an expected SHA-256.
+def _glsl_errors_for_dat(node):
+    """Collect compile errors from sibling GLSL operators referencing ``node``."""
+    errs = []
+    parent = getattr(node, "parent", lambda: None)()
+    if parent is None:
+        return errs
+    names = {node.name, node.path}
+    for sib in (getattr(parent, "children", None) or []):
+        op_type = _op_type(sib)
+        if op_type not in ("glslTOP", "glslmultiTOP", "glslMAT", "glslPOP"):
+            continue
+        par_obj = getattr(sib, "par", None)
+        if par_obj is None:
+            continue
+        matched = False
+        for pname in ("pixeldat", "vertexdat", "computedat", "geometrydat"):
+            p = getattr(par_obj, pname, None)
+            if p is None:
+                continue
+            try:
+                val = p.eval()
+            except Exception:  # noqa: BLE001
+                val = getattr(p, "val", "")
+            ref = getattr(val, "path", None) or getattr(val, "name", None) or str(val or "")
+            if ref in names:
+                matched = True
+                break
+        if not matched:
+            continue
+        cr = getattr(sib, "compileResult", None) or ""
+        node_err = ""
+        try:
+            er = sib.errors(recurse=False)
+            node_err = er if isinstance(er, str) else "\n".join(str(x) for x in (er or []))
+        except Exception:  # noqa: BLE001
+            pass
+        cr_low = cr.lower() if isinstance(cr, str) else ""
+        has_compile_issue = any(tok in cr_low for tok in ("error", "failed", "warning"))
+        if node_err or has_compile_issue:
+            errs.append({
+                "op": sib.path,
+                "errors": node_err.strip() if isinstance(node_err, str) else str(node_err),
+                "compile_result": cr.strip() if isinstance(cr, str) else "",
+            })
+    return errs
 
-    Optimistic concurrency (dcc-mcp pattern): pass the SHA-256 of the DAT's
-    current text in ``expected_sha256``. If it doesn't match, the write is
-    refused so concurrent edits can't clobber each other.
-    """
+
+def _do_set_dat_text(path, text="", expected_sha256=None, mode="replace", find=None, replace=None):
+    """Set, append, or patch a DAT's text with optional SHA-256 CAS and GLSL compile checks."""
     if not ALLOW_EXEC:
         return code_route_denied("set_dat_text", ["DAT text"])
     node = _op(path)
     if node is None:
         return {"ok": False, "error": "not found"}
-    encoded = text.encode("utf-8") if isinstance(text, str) else text
-    if len(encoded) > MAX_DAT_BYTES:
-        return {"ok": False,
-                "error": f"DAT text too large: {len(encoded)} > {MAX_DAT_BYTES} bytes "
-                          "(TD_MCP_MAX_DAT_BYTES)"}
+    current = getattr(node, "text", "") or ""
+    if not isinstance(current, str):
+        current = current.decode("utf-8", errors="replace")
     if expected_sha256:
-        current = getattr(node, "text", "") or ""
-        current_bytes = current.encode("utf-8") if isinstance(current, str) else current
-        actual = hashlib.sha256(current_bytes).hexdigest()
+        actual = hashlib.sha256(current.encode("utf-8")).hexdigest()
         if not hmac.compare_digest(actual, str(expected_sha256).lower()):
             return {"ok": False,
                     "error": "DAT text changed since the expected_sha256 was "
                              "computed; re-read and retry",
                     "expected_sha256": str(expected_sha256).lower(),
                     "actual_sha256": actual}
-    warning = threading_warning(text if isinstance(text, str) else "",
+    mode_norm = str(mode or "replace").strip().lower()
+    if mode_norm == "replace":
+        new_text = text
+    elif mode_norm == "append":
+        new_text = current + (text if isinstance(text, str) else str(text))
+    elif mode_norm == "patch":
+        if not find:
+            return {"ok": False, "error": "mode='patch' requires non-empty 'find'"}
+        if replace is None:
+            return {"ok": False, "error": "mode='patch' requires 'replace'"}
+        if find not in current:
+            return {"ok": False, "error": f"patch target not found in {node.path}: {find!r}"}
+        new_text = current.replace(find, replace)
+    else:
+        return {"ok": False, "error": f"unknown mode {mode!r}; use replace, append, or patch"}
+    encoded = new_text.encode("utf-8") if isinstance(new_text, str) else new_text
+    if len(encoded) > MAX_DAT_BYTES:
+        return {"ok": False,
+                "error": f"DAT text too large: {len(encoded)} > {MAX_DAT_BYTES} bytes "
+                          "(TD_MCP_MAX_DAT_BYTES)"}
+    warning = threading_warning(new_text if isinstance(new_text, str) else "",
                                 "set_dat_text %s" % (path,))
     try:
-        node.text = text
+        node.text = new_text
         # Hash what TouchDesigner STORES, not what was sent. A table DAT
         # re-normalises its text (tab-delimited columns, newline-delimited
         # rows), so a sha of the input never matched on the next CAS write.
-        stored = getattr(node, "text", text)
+        stored = getattr(node, "text", new_text)
         stored_bytes = stored.encode("utf-8") if isinstance(stored, str) else stored
         new_sha = hashlib.sha256(stored_bytes).hexdigest()
-        out = {"ok": True, "path": node.path, "sha256": new_sha,
+        out = {"ok": True, "path": node.path, "mode": mode_norm, "sha256": new_sha,
                "normalized": stored_bytes != encoded}
         if warning:
             out["warning"] = warning
+        shader_errors = _glsl_errors_for_dat(node)
+        if shader_errors:
+            out["shader_errors"] = shader_errors
         return out
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)}
@@ -5976,6 +6126,351 @@ def _do_health(path=None, seconds=0.5):
     return out
 
 
+_CUSTOM_PAR_NAME_RE = re.compile(r"^[A-Z][a-z0-9]*$")
+_CUSTOM_PAR_STYLES = {
+    "float": "Float", "int": "Int", "str": "Str", "toggle": "Toggle",
+    "menu": "Menu", "strmenu": "StrMenu", "pulse": "Pulse",
+    "momentary": "Momentary", "file": "File", "folder": "Folder",
+    "rgb": "RGB", "rgba": "RGBA", "xy": "XY", "xyz": "XYZ", "uv": "UV",
+    "op": "OP", "top": "TOP", "chop": "CHOP", "sop": "SOP",
+    "dat": "DAT", "comp": "COMP", "mat": "MAT", "pop": "POP",
+}
+
+
+def _is_primitive_default(v):
+    return v is None or isinstance(v, (bool, int, float, str))
+
+
+def _do_edit_custom_parameters(path, action="list", page=None, name=None, style="Float",
+                               label=None, default=None, val=None, min_val=None, max_val=None,
+                               menu_names=None, menu_labels=None):
+    """List, add, update, or remove custom parameters and pages on a COMP."""
+    node = _op(path)
+    if node is None:
+        return {"ok": False, "error": "not found"}
+    if not getattr(node, "isCOMP", False):
+        return {"ok": False, "error": f"{node.path} is not a COMP"}
+    act = str(action or "list").strip().lower()
+    pages = list(getattr(node, "customPages", None) or [])
+
+    if act == "list":
+        out_pages = []
+        for pg in pages:
+            pars = []
+            for p in (getattr(pg, "pars", None) or []):
+                pars.append({
+                    "name": p.name, "label": getattr(p, "label", p.name),
+                    "style": getattr(p, "style", None),
+                    "default": _json_safe(getattr(p, "default", None)),
+                    "val": _json_safe(getattr(p, "val", None)),
+                })
+            out_pages.append({"name": pg.name, "pars": pars})
+        return {"ok": True, "path": node.path, "pages": out_pages}
+
+    if act == "remove_page":
+        if not page:
+            return {"ok": False, "error": "action='remove_page' requires 'page'"}
+        target = next((pg for pg in pages if pg.name == page), None)
+        if target is None:
+            return {"ok": False, "error": f"custom page {page!r} not found"}
+        target.destroy()
+        return {"ok": True, "path": node.path, "removed_page": page}
+
+    if act == "add":
+        if not page or not name:
+            return {"ok": False, "error": "action='add' requires 'page' and 'name'"}
+        if not _CUSTOM_PAR_NAME_RE.match(str(name)):
+            return {"ok": False,
+                    "error": f"invalid custom parameter name {name!r}: must match ^[A-Z][a-z0-9]*$"}
+        if not _is_primitive_default(default):
+            return {"ok": False,
+                    "error": f"default must be a primitive (str, int, float, bool, or None), got {type(default).__name__}"}
+        style_key = str(style or "Float").strip().lower()
+        canonical_style = _CUSTOM_PAR_STYLES.get(style_key)
+        if canonical_style is None:
+            return {"ok": False, "error": f"unsupported style {style!r}; valid: {sorted(_CUSTOM_PAR_STYLES.values())}"}
+        pg = next((p for p in pages if p.name == page), None)
+        if pg is None:
+            pg = node.appendCustomPage(page)
+        appender = getattr(pg, "append" + canonical_style, None)
+        if appender is None:
+            return {"ok": False, "error": f"page does not support append{canonical_style}"}
+        group = list(appender(name, label=label or name))
+        created_names = []
+        for p in group:
+            if default is not None:
+                p.default = default
+                if val is None:
+                    p.val = default
+            if val is not None:
+                p.val = val
+            if min_val is not None:
+                p.min = min_val
+                p.normMin = min_val
+            if max_val is not None:
+                p.max = max_val
+                p.normMax = max_val
+            if menu_names is not None:
+                p.menuNames = list(menu_names)
+            if menu_labels is not None:
+                p.menuLabels = list(menu_labels)
+            created_names.append(p.name)
+        return {"ok": True, "path": node.path, "page": pg.name,
+                "style": canonical_style, "created": created_names}
+
+    if act in ("update", "remove"):
+        if not name:
+            return {"ok": False, "error": f"action={act!r} requires 'name'"}
+        custom_pars = list(getattr(node, "customPars", None) or [])
+        matches = [p for p in custom_pars if p.name == name or getattr(p, "tupletName", None) == name]
+        if page:
+            matches = [p for p in matches if getattr(getattr(p, "page", None), "name", None) == page]
+        if not matches:
+            return {"ok": False, "error": f"custom parameter {name!r} not found"}
+        if act == "remove":
+            removed = [p.name for p in matches]
+            for p in matches:
+                p.destroy()
+            return {"ok": True, "path": node.path, "removed": removed}
+        if not _is_primitive_default(default):
+            return {"ok": False,
+                    "error": f"default must be a primitive (str, int, float, bool, or None), got {type(default).__name__}"}
+        for p in matches:
+            if label is not None:
+                p.label = label
+            if default is not None:
+                p.default = default
+            if val is not None:
+                p.val = val
+            if min_val is not None:
+                p.min = min_val
+                p.normMin = min_val
+            if max_val is not None:
+                p.max = max_val
+                p.normMax = max_val
+            if menu_names is not None:
+                p.menuNames = list(menu_names)
+            if menu_labels is not None:
+                p.menuLabels = list(menu_labels)
+        return {"ok": True, "path": node.path, "updated": [p.name for p in matches]}
+
+    return {"ok": False, "error": f"unknown action {action!r}; use list, add, update, remove, or remove_page"}
+
+
+def _do_search_network(path="/project1", pattern="", scope="all", depth=4,
+                       ignore_case=True, max_hits=100):
+    """Zero-cook search across operator names, comments, parameters, DAT text, and tags."""
+    root_node = _op(path or "/project1")
+    if root_node is None:
+        return {"ok": False, "error": "not found"}
+    if not pattern:
+        return {"ok": False, "error": "pattern is required"}
+    flags = re.IGNORECASE if ignore_case else 0
+    try:
+        rx = re.compile(pattern, flags)
+    except re.error as exc:
+        return {"ok": False, "error": f"invalid regex pattern: {exc}"}
+    sc = str(scope or "all").strip().lower()
+    cap_depth = _cap(depth, MAX_DEPTH)
+    cap_hits = max(1, min(int(max_hits or 100), 500))
+    # Walk children recursively up to cap_depth (TD's findChildren(depth=N)
+    # matches EXACTLY depth N, not 1..N).
+    nodes = []
+    stack = [(root_node, 0)]
+    while stack:
+        cur, d = stack.pop(0)
+        if d >= cap_depth:
+            continue
+        for child in (getattr(cur, "children", None) or []):
+            nodes.append(child)
+            if getattr(child, "isCOMP", False):
+                stack.append((child, d + 1))
+    hits = []
+    truncated = False
+    for node in nodes:
+        if len(hits) >= cap_hits:
+            truncated = True
+            break
+        if sc in ("all", "name") and rx.search(node.name):
+            hits.append({"path": node.path, "kind": "name", "match": node.name})
+            if len(hits) >= cap_hits:
+                truncated = True
+                break
+        if sc in ("all", "comment"):
+            cmt = str(getattr(node, "comment", "") or "")
+            if cmt and rx.search(cmt):
+                hits.append({"path": node.path, "kind": "comment", "match": cmt[:200]})
+                if len(hits) >= cap_hits:
+                    truncated = True
+                    break
+        if sc in ("all", "tags"):
+            for tag in sorted(getattr(node, "tags", None) or ()):
+                if rx.search(str(tag)):
+                    hits.append({"path": node.path, "kind": "tag", "match": str(tag)})
+                    if len(hits) >= cap_hits:
+                        truncated = True
+                        break
+        if len(hits) >= cap_hits:
+            truncated = True
+            break
+        if sc in ("all", "par"):
+            for p in (getattr(node, "par", None) or []):
+                expr = str(getattr(p, "expr", "") or "")
+                val_s = str(getattr(p, "val", "") or "")
+                if (expr and rx.search(expr)) or (val_s and rx.search(val_s)):
+                    hits.append({
+                        "path": node.path, "kind": "par", "param": p.name,
+                        "match": (expr or val_s)[:200],
+                    })
+                    if len(hits) >= cap_hits:
+                        truncated = True
+                        break
+        if len(hits) >= cap_hits:
+            truncated = True
+            break
+        if sc in ("all", "dat") and _family_of(node) == "DAT":
+            txt = getattr(node, "text", None)
+            if isinstance(txt, str) and txt:
+                chunk = txt[:65536]
+                for lineno, line in enumerate(chunk.splitlines(), 1):
+                    if rx.search(line):
+                        hits.append({
+                            "path": node.path, "kind": "dat", "line": lineno,
+                            "match": line[:200],
+                        })
+                        if len(hits) >= cap_hits:
+                            truncated = True
+                            break
+    return {"ok": True, "path": root_node.path, "pattern": pattern, "scope": sc,
+            "count": len(hits), "truncated": truncated, "hits": hits}
+
+
+def _do_reinit_extensions(path):
+    """Reinitialize extensions on a COMP and report any script errors."""
+    if not ALLOW_EXEC:
+        return code_route_denied("reinit_extensions", ["Python extensions"])
+    node = _op(path)
+    if node is None:
+        return {"ok": False, "error": "not found"}
+    if not hasattr(node, "initializeExtensions"):
+        return {"ok": False, "error": f"{node.path} does not support initializeExtensions()"}
+    raised = None
+    try:
+        node.initializeExtensions()
+    except Exception as exc:  # noqa: BLE001
+        raised = str(exc)
+    err = ""
+    try:
+        raw_err = node.scriptErrors()
+        err = raw_err if isinstance(raw_err, str) else "\n".join(str(x) for x in (raw_err or []))
+    except Exception:  # noqa: BLE001
+        pass
+    if raised:
+        err = (raised + ("\n" + err if err else "")).strip()
+    exts = [type(e).__name__ for e in (getattr(node, "extensions", None) or ())]
+    return {"ok": not bool(err), "path": node.path, "errors": err.strip(),
+            "extensions": exts}
+
+
+def _enumerate_pid_dialogs():
+    """List non-main, non-viewer top-level windows for os.getpid() on Windows."""
+    import sys
+    if sys.platform != "win32":
+        return {"ok": True, "supported": False, "dialogs": []}
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    pid = os.getpid()
+    raw = []
+
+    EnumProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def _cb(hwnd, _lp):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        wpid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+        if wpid.value != pid:
+            return True
+        tlen = user32.GetWindowTextLengthW(hwnd)
+        tbuf = ctypes.create_unicode_buffer(tlen + 1)
+        user32.GetWindowTextW(hwnd, tbuf, tlen + 1)
+        cbuf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cbuf, 256)
+        rect = wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        owner = int(user32.GetWindow(hwnd, 4) or 0)  # GW_OWNER = 4
+        raw.append({
+            "hwnd": int(hwnd),
+            "title": tbuf.value,
+            "class_name": cbuf.value,
+            "width": int(rect.right - rect.left),
+            "height": int(rect.bottom - rect.top),
+            "owner_hwnd": owner,
+        })
+        return True
+
+    user32.EnumWindows(EnumProc(_cb), 0)
+    viewer_re = re.compile(r"^/.*\(\d+,\d+\)")
+    largest_hwnd = None
+    if raw:
+        largest_hwnd = max(raw, key=lambda w: w["width"] * w["height"])["hwnd"]
+    dialogs = []
+    for w in raw:
+        title = w["title"] or ""
+        t_low = title.lower()
+        if w["hwnd"] == largest_hwnd and w["owner_hwnd"] == 0:
+            continue
+        if ("touchdesigner" in t_low or ".toe" in t_low) and w["owner_hwnd"] == 0:
+            continue
+        if viewer_re.match(title) or title.startswith("/"):
+            continue
+        dialogs.append(w)
+    return {"ok": True, "supported": True, "pid": pid, "dialogs": dialogs}
+
+
+def _do_list_dialogs():
+    """List non-main, non-viewer dialog windows owned by this TouchDesigner process."""
+    return _enumerate_pid_dialogs()
+
+
+def _do_dismiss_dialog(hwnd=None, title=None, action="close"):
+    """Post close, ok, or cancel to a dialog window owned by this TouchDesigner process."""
+    import sys
+    if sys.platform != "win32":
+        return {"ok": False, "supported": False, "error": "Windows only"}
+    listing = _enumerate_pid_dialogs()
+    dialogs = listing.get("dialogs") or []
+    target = None
+    if hwnd is not None:
+        try:
+            hw_int = int(hwnd)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": f"invalid hwnd: {hwnd!r}"}
+        target = next((d for d in dialogs if d["hwnd"] == hw_int), None)
+    elif title:
+        tl = str(title).lower()
+        target = next((d for d in dialogs if tl in (d["title"] or "").lower()), None)
+    else:
+        return {"ok": False, "error": "hwnd or title is required"}
+    if target is None:
+        return {"ok": False, "error": "target not found among dismissible dialogs (main window and viewers are protected)"}
+    import ctypes
+    user32 = ctypes.windll.user32
+    act = str(action or "close").strip().lower()
+    hw = int(target["hwnd"])
+    if act == "close":
+        user32.PostMessageW(hw, 0x0010, 0, 0)  # WM_CLOSE
+    elif act == "ok":
+        user32.PostMessageW(hw, 0x0111, 1, 0)  # WM_COMMAND, IDOK
+    elif act == "cancel":
+        user32.PostMessageW(hw, 0x0111, 2, 0)  # WM_COMMAND, IDCANCEL
+    else:
+        return {"ok": False, "error": f"unknown action {action!r}; use close, ok, or cancel"}
+    return {"ok": True, "hwnd": hw, "title": target["title"], "action": act}
+
+
 _DISPATCH = {
     "create_node": lambda a: _do_create(a.get("path"), a.get("type"), a.get("name"),
                                          a.get("nodeX"), a.get("nodeY")),
@@ -5995,7 +6490,8 @@ _DISPATCH = {
     "execute_python": lambda a: _do_execute_python(a.get("code")),
     "list_nodes": lambda a: _do_list_nodes(a.get("path"), a.get("detailLevel", "normal")),
     "project_info": lambda a: _do_project_info(),
-    "capture_viewport": lambda a: _do_capture_viewport(a.get("path"), a.get("detailLevel", "normal")),
+    "capture_viewport": lambda a: _do_capture_viewport(a.get("path"), a.get("detailLevel", "normal"),
+                                                       a.get("width")),
     "observe": lambda a: _do_observe(a.get("path"), a.get("frames", 3),
                                      a.get("detailLevel", "normal")),
     "get_resource": lambda a: _do_get_resource(a.get("uri")),
@@ -6008,7 +6504,9 @@ _DISPATCH = {
                                        a.get("format", "stats"), a.get("max_points")),
     "read_top": lambda a: _do_read_top(a.get("path"), a.get("detailLevel", "brief")),
     "read_dat": lambda a: _do_read_dat(a.get("path"), a.get("rows", 10), a.get("format", "stats")),
-    "set_dat_text": lambda a: _do_set_dat_text(a.get("path"), a.get("text", ""), a.get("expected_sha256")),
+    "set_dat_text": lambda a: _do_set_dat_text(a.get("path"), a.get("text", ""),
+                                               a.get("expected_sha256"), a.get("mode", "replace"),
+                                               a.get("find"), a.get("replace")),
     "scan_network": lambda a: _do_scan_network(a.get("path"), _cap(a.get("depth", 3), MAX_DEPTH)),
     "build_and_verify": lambda a: _do_build_and_verify(a.get("path"), a.get("type"), a.get("name"), a.get("params")),
     "connect_nodes": lambda a: _do_connect_nodes(a.get("from_path"), a.get("to_path"), a.get("from_output", 0), a.get("to_input", 0)),
@@ -6049,6 +6547,16 @@ _DISPATCH = {
     "annotate": lambda a: _do_annotate(a.get("action", "list"), a.get("path"), a.get("mode"),
                                        a.get("title"), a.get("body"), a.get("around"),
                                        a.get("rect"), a.get("color"), a.get("name")),
+    "edit_custom_parameters": lambda a: _do_edit_custom_parameters(
+        a.get("path"), a.get("action", "list"), a.get("page"), a.get("name"),
+        a.get("style", "Float"), a.get("label"), a.get("default"), a.get("val"),
+        a.get("min"), a.get("max"), a.get("menu_names"), a.get("menu_labels")),
+    "search_network": lambda a: _do_search_network(
+        a.get("path", "/project1"), a.get("pattern", ""), a.get("scope", "all"),
+        a.get("depth", 4), a.get("ignore_case", True), a.get("max_hits", 100)),
+    "reinit_extensions": lambda a: _do_reinit_extensions(a.get("path")),
+    "list_dialogs": lambda a: _do_list_dialogs(),
+    "dismiss_dialog": lambda a: _do_dismiss_dialog(a.get("hwnd"), a.get("title"), a.get("action", "close")),
     "health": lambda a: _do_health(a.get("path"), a.get("seconds", 0.5)),
 }
 _MULTI_FRAME_TOOLS["health"] = _health_across_frames

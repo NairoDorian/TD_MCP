@@ -59,16 +59,16 @@ QUERIES = [
      "exp": ["render_top", "camera_comp", "render_pipeline_recipe"]},
     {"q": "gpu instancing thousands of copies", "exp": ["instancing_recipe"]},
     {"q": "call a rest api from touchdesigner", "exp": ["web_api_request_recipe"]},
-    {"q": "particle simulation with pops", "exp": ["pops_family_overview", "pop_solver", "particle_render_recipe_pops"]},
+    {"q": "particle simulation with pops", "exp": ["pops_family_overview", "particle_pop", "particle_render_recipe_pops"]},
 
     # --- version gating (must_not checks) ---
     {"q": "particle operators on an old 2022 build", "exp": [], "version": "2022.10000",
-     "must_not": ["pops_family_overview", "pop_solver", "particle_render_recipe_pops"]},
+     "must_not": ["pops_family_overview", "particle_pop", "particle_render_recipe_pops"]},
     {"q": "pbr material on 2022.10000", "exp": [], "version": "2022.10000",
      "must_not": ["pbr_mat", "environment_light_comp"]},
 
     # --- operator-parameter recall (plan sec.6) ---
-    {"q": "blur top kernel width level parameters", "exp": ["blur_top", "corpus_blur_top"]},
+    {"q": "blur top filter size type preshrink parameters", "exp": ["blur_top", "corpus_blur_top"]},
     {"q": "movie file in top file parameter python", "exp": ["movie_file_in_top"]},
 
     # --- wiki coverage (full local docs mirror, section-level chunks) ---

@@ -8,7 +8,12 @@ import argparse
 import os
 import sys
 
-import mcp.types as types
+try:
+    import mcp.types as types
+    MCP_AVAILABLE = True
+except ImportError:
+    types = None
+    MCP_AVAILABLE = False
 
 from td_mcp.rag.retriever import build_retriever
 from td_mcp.rag.strategies import ParallelRetriever
@@ -189,7 +194,7 @@ def td_docs_template(query="", k=2):
 
 
 def td_docs_version(build="all", k=5):
-    ret = build_retriever()
+    ret = get_pr().retriever
     return _fmt(ret.search("operator parameters api", version=build, k=k), f"build>={build}")
 
 
@@ -722,7 +727,7 @@ def _register_offline():
                td_docs_experimental, td_tool_batch, td_validate_live,
                td_showcontrol_plan, td_led_map,
                td_build_feedback, td_build_audio_reactive,
-               td_build_particle, td_build_glsl_shader,
+               td_build_particle, td_build_3d_scene, td_build_glsl_shader,
                td_build_led_wall, td_build_dmx_fixture,
                td_build_video_pipeline, td_build_midi_rig,
                td_build_kinect_skeleton,
@@ -993,7 +998,7 @@ def td_discover():
     return _json_dumps(discover_mod.discover_instances())
 
 
-def td_memory_save(role, text, tags=None, trust_tier="personal"):
+def td_memory_save(role, text, tags=None, trust_tier="personal", project=None):
     """Persist an interaction turn to local session memory (tdmcp memory, ai-brain).
 
     ``trust_tier`` (official|bundled|personal|community|experimental) weights
@@ -1001,15 +1006,22 @@ def td_memory_save(role, text, tags=None, trust_tier="personal"):
     """
     tag_list = tags.split(",") if isinstance(tags, str) else (tags or [])
     m = memory_mod.SessionMemory()
-    entry = m.save(role, text, tag_list, trust_tier=trust_tier)
-    return _json_dumps({"ok": True, "entries": len(m), "trust_tier": entry["trust_tier"]})
+    try:
+        entry = m.save(role, text, tag_list, trust_tier=trust_tier, project=project)
+        return _json_dumps({"ok": True, "id": entry["id"], "entries": len(m),
+                            "trust_tier": entry["trust_tier"], "project": entry["project"]})
+    finally:
+        m.close()
 
 
-def td_memory_recall(query, k=5):
-    """Recall the most relevant past interactions by keyword overlap,
-    ranked by trust tier then relevance."""
+def td_memory_recall(query, k=5, project=None):
+    """Recall the most relevant past interactions by FTS5 + overlap,
+    ranked by trust tier then relevance and recency."""
     m = memory_mod.SessionMemory()
-    return _json_dumps(m.recall(query, int(k)))
+    try:
+        return _json_dumps(m.recall(query, int(k), project=project))
+    finally:
+        m.close()
 
 
 def td_scaffold_recipe(spec):
@@ -1203,7 +1215,16 @@ def _input_schema(schema):
     return out
 
 
-def _tool(name, description, schema, annotations=None):
+def _tool_title(name):
+    """Human-readable MCP tool title derived from a snake_case tool name."""
+    acronyms = {"td": "TD", "op": "OP", "glsl": "GLSL", "led": "LED",
+                "dmx": "DMX", "midi": "MIDI", "kb": "KB", "3d": "3D",
+                "api": "API", "dat": "DAT", "top": "TOP", "chop": "CHOP",
+                "sop": "SOP", "pop": "POP", "comp": "COMP", "ui": "UI"}
+    return " ".join(acronyms.get(p, p.capitalize()) for p in name.split("_") if p)
+
+
+def _tool(name, description, schema, annotations=None, title=None):
     """Create a Tool with v2-compatible keyword Args.
 
     MCP SDK 2.0 made every Tool field except ``name`` keyword-only, so the
@@ -1211,18 +1232,48 @@ def _tool(name, description, schema, annotations=None):
     This helper bridges the two call sites, and wraps the schema into the
     object form MCP requires (see ``_input_schema``).
     """
-    kwargs = {"name": name, "description": description,
+    kwargs = {"name": name, "title": title or _tool_title(name),
+              "description": description,
               "inputSchema": _input_schema(schema)}
     if annotations is not None:
         kwargs["annotations"] = annotations
     return types.Tool(**kwargs)
 
 
+_OFFLINE_CORE_TOOLS = {
+    "td_docs_search", "td_docs_operator", "td_docs_python", "td_docs_glsl",
+    "td_docs_template", "td_docs_version", "td_docs_family", "td_docs_parameter",
+    "td_describe_op_type", "td_docs_compare", "td_docs_connections",
+    "td_docs_browse", "td_docs_read_page", "td_kb_stats", "td_validate_build",
+    "td_resolve_params", "td_discover", "td_project_read", "td_project_grep",
+    "td_journal",
+}
+_OFFLINE_BUILD_TOOLS = _OFFLINE_CORE_TOOLS | {
+    "td_docs_workflow", "td_docs_version_info", "td_docs_related",
+    "td_build_network", "td_build_feedback", "td_build_audio_reactive",
+    "td_build_particle", "td_build_3d_scene", "td_build_glsl_shader",
+    "td_build_led_wall", "td_build_dmx_fixture", "td_build_video_pipeline",
+    "td_build_midi_rig", "td_build_kinect_skeleton", "td_glsl_pattern",
+    "td_network_template", "td_gotcha_template", "td_analyze_build",
+    "td_diff_networks", "td_optimize_layout", "td_self_heal", "td_score_build",
+    "td_validate_live", "td_memory_save", "td_memory_recall",
+    "td_project_diff", "td_project_check", "td_project_edit", "td_project_extract",
+}
+
+
+def _offline_tool_profile_allowed(name):
+    prof = (os.environ.get("TD_MCP_TOOL_PROFILE") or "full").strip().lower()
+    if prof == "core":
+        return name in _OFFLINE_CORE_TOOLS
+    if prof == "build":
+        return name in _OFFLINE_BUILD_TOOLS
+    return True
+
+
 async def _offline_list_tools(ctx, params):
     read_only = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
     additive = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False}
-    return types.ListToolsResult(
-        tools=[
+    all_tools = [
             _tool("td_docs_search", "Hybrid search across scraped TouchDesigner docs (operators, Python classes, GLSL, tutorials).",
                     {"query": {"type": "string"}, "family": {"type": "string", "optional": True},
                      "category": {"type": "string", "optional": True}, "version": {"type": "string", "optional": True},
@@ -1410,12 +1461,14 @@ async def _offline_list_tools(ctx, params):
                     annotations=read_only),
             _tool("td_discover", "Discover running TouchDesigner bridge instances on known local ports (multi-instance, twozero).",
                     {}, annotations=read_only),
-            _tool("td_memory_save", "Persist an interaction turn to local session memory for cross-session continuity. Optional trust_tier weights recall ordering.",
+            _tool("td_memory_save", "Persist an interaction turn to local session memory for cross-session continuity. Optional trust_tier weights recall ordering; optional project scopes recall.",
                    {"role": {"type": "string"}, "text": {"type": "string"}, "tags": {"type": "string", "optional": True},
-                    "trust_tier": {"type": "string", "optional": True}},
-                   annotations=read_only),
-            _tool("td_memory_recall", "Recall the most relevant past interactions by keyword overlap.",
-                    {"query": {"type": "string"}, "k": {"type": "integer", "optional": True}},
+                    "trust_tier": {"type": "string", "optional": True},
+                    "project": {"type": "string", "optional": True}},
+                   annotations=additive),
+            _tool("td_memory_recall", "Recall the most relevant past interactions (FTS5 with stemming and tag indexing, ranked by trust tier, overlap, and recency).",
+                    {"query": {"type": "string"}, "k": {"type": "integer", "optional": True},
+                     "project": {"type": "string", "optional": True}},
                     annotations=read_only),
             _tool("td_scaffold_recipe", "Scaffold a reusable recipe blueprint from a network description (TDN/JSON/operators).",
                     {"spec": {"type": "string"}},
@@ -1499,7 +1552,9 @@ async def _offline_list_tools(ctx, params):
                      "out": {"type": "string", "optional": True},
                      "dry_run": {"type": "boolean", "optional": True}},
                     annotations=additive),
-        ],
+        ]
+    return types.ListToolsResult(
+        tools=[t for t in all_tools if _offline_tool_profile_allowed(t.name)],
         ttl_ms=60000,
         cache_scope="private",
     )
@@ -1616,9 +1671,9 @@ async def _offline_call_tool(ctx, params):
                 out = (td_discover(), "")
             elif name == "td_memory_save":
                 out = (td_memory_save(a.get("role", "user"), a.get("text", ""), a.get("tags"),
-                                      a.get("trust_tier", "personal")), "")
+                                      a.get("trust_tier", "personal"), a.get("project")), "")
             elif name == "td_memory_recall":
-                out = (td_memory_recall(a.get("query", ""), a.get("k", 5)), "")
+                out = (td_memory_recall(a.get("query", ""), a.get("k", 5), a.get("project")), "")
             elif name == "td_scaffold_recipe":
                 out = (td_scaffold_recipe(a.get("spec", "[]")), "")
             elif name == "td_docs_browse":
@@ -1670,6 +1725,7 @@ async def _offline_call_tool(ctx, params):
                 out = (td_project_extract(a.get("file"), a.get("path"), a.get("out"),
                                           a.get("dry_run", False)), "")
             else:
+                ok_flag = False
                 out = ("unknown tool", "")
         except Exception as e:  # noqa: BLE001
             ok_flag = False
@@ -1686,6 +1742,7 @@ async def _offline_call_tool(ctx, params):
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=out[0])],
         result_type="complete",
+        is_error=not ok_flag,
     )
 
 

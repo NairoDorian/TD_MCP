@@ -11,6 +11,9 @@ description: GPU point networks (POPs) in TouchDesigner 2025 via TD_MCP - genera
   without copying.
 - Generators (`gridPOP` `rows`/`cols`/`sizex`/`sizey`, `spherePOP`, `rectanglePOP`
   `sizeu`/`sizev`, `pointgeneratorPOP`) feed processors; end in a `nullPOP`.
+  TD 2025.33550 ships 104 POPs (including `forceradialPOP`, `fieldPOP`,
+  `colormixPOP`, and `delaunayPOP`; Houdini-style names like POP Solver or
+  POP Force do not exist).
 - Rendering: put the POP inside a `geometryCOMP` (its render/display flags on) and
   render with a `renderTOP`; a MAT on the Geometry COMP reads POP attributes.
 - Reading back (`poptoCHOP`, `poptoDAT`, and the `read_pop` tool) copies GPU -> CPU.

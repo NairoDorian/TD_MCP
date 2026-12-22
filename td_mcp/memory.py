@@ -33,12 +33,15 @@ _DEFAULT_PATH = Path.home() / ".td_mcp" / "memory" / "session.db"
 def _resolve_path(path: Optional[str]) -> Path:
     """Resolve the DB path.
 
-    Honors ``TD_MCP_MEMORY_DB`` so callers/tests can override the store location.
+    Explicit ``path`` wins; otherwise honors ``TD_MCP_MEMORY_DB``, then falls
+    back to ``_DEFAULT_PATH`` (matching ``TechniqueStore``).
     """
+    if path:
+        return Path(path)
     env = os.environ.get("TD_MCP_MEMORY_DB")
     if env:
         return Path(env)
-    return Path(path) if path else _DEFAULT_PATH
+    return _DEFAULT_PATH
 
 
 _STOP = set("the a an of to in on for and or is are be as by from with".split())
@@ -55,18 +58,60 @@ class SessionMemory:
 
     # -- schema -------------------------------------------------------------
     def _ensure_schema(self) -> None:
+        row = self._conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='memory'"
+        ).fetchone()
+        if row is not None:
+            sql = (row["sql"] or "").lower()
+            if "tags         unindexed" in sql or "tags unindexed" in sql or "project" not in sql:
+                self._migrate_schema(has_project=("project" in sql))
+                return
         self._conn.executescript(
             """
             CREATE VIRTUAL TABLE IF NOT EXISTS memory USING fts5(
                 ts           UNINDEXED,
                 role         UNINDEXED,
+                project      UNINDEXED,
                 text,
-                tags         UNINDEXED,
+                tags,
                 trust_tier   UNINDEXED,
                 tokenize = 'porter unicode61'
             );
             """
         )
+        self._conn.commit()
+
+    def _migrate_schema(self, has_project: bool = False) -> None:
+        if has_project:
+            rows = self._conn.execute(
+                "SELECT ts, role, project, text, tags, trust_tier FROM memory"
+            ).fetchall()
+            rows = [(r[0], r[1], r[2], r[3], r[4], r[5]) for r in rows]
+        else:
+            old = self._conn.execute(
+                "SELECT ts, role, text, tags, trust_tier FROM memory"
+            ).fetchall()
+            rows = [(r[0], r[1], None, r[2], r[3], r[4]) for r in old]
+        self._conn.execute("DROP TABLE memory")
+        self._conn.executescript(
+            """
+            CREATE VIRTUAL TABLE memory USING fts5(
+                ts           UNINDEXED,
+                role         UNINDEXED,
+                project      UNINDEXED,
+                text,
+                tags,
+                trust_tier   UNINDEXED,
+                tokenize = 'porter unicode61'
+            );
+            """
+        )
+        if rows:
+            self._conn.executemany(
+                "INSERT INTO memory(ts, role, project, text, tags, trust_tier) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                rows,
+            )
         self._conn.commit()
 
     def close(self) -> None:
@@ -77,26 +122,37 @@ class SessionMemory:
 
     # -- mutation -----------------------------------------------------------
     def save(self, role: str, text: str, tags: Optional[List[str]] = None,
-             trust_tier: str = _DEFAULT_TIER) -> Dict[str, Any]:
+             trust_tier: str = _DEFAULT_TIER,
+             project: Optional[str] = None) -> Dict[str, Any]:
         """Persist a turn. ``trust_tier`` weights recall ordering."""
         tier = trust_tier if trust_tier in _TIER_ORDER else _DEFAULT_TIER
         ts = time.time()
-        self._conn.execute(
-            "INSERT INTO memory(ts, role, text, tags, trust_tier) VALUES (?, ?, ?, ?, ?)",
-            (ts, role, text, json.dumps(tags or []), tier),
+        cur = self._conn.execute(
+            "INSERT INTO memory(ts, role, project, text, tags, trust_tier) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (ts, role, project, text, json.dumps(tags or []), tier),
         )
         self._conn.commit()
-        return {"ts": ts, "role": role, "text": text,
-                "tags": tags or [], "trust_tier": tier}
+        return {"id": cur.lastrowid, "ts": ts, "role": role, "project": project,
+                "text": text, "tags": tags or [], "trust_tier": tier}
 
-    def learn(self, text: str, source: str = "community", tags: Optional[List[str]] = None) -> Dict[str, Any]:
+    def delete(self, entry_id: int) -> bool:
+        """Delete one entry by rowid. Returns True if a row was removed."""
+        cur = self._conn.execute("DELETE FROM memory WHERE rowid = ?", (int(entry_id),))
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    def learn(self, text: str, source: str = "community",
+              tags: Optional[List[str]] = None,
+              project: Optional[str] = None) -> Dict[str, Any]:
         """Record a learned fact with an inferred trust tier from its source.
 
         Map a source label to a tier: official docs/bundled recipes -> high trust,
         community/external -> lower.  Returns the stored entry.
         """
         tier = _SOURCE_TIER.get(source, "community")
-        return self.save("learned", text, tags=tags or [source], trust_tier=tier)
+        return self.save("learned", text, tags=tags or [source], trust_tier=tier,
+                         project=project)
 
     def clear(self) -> None:
         self._conn.execute("DELETE FROM memory")
@@ -107,54 +163,63 @@ class SessionMemory:
     def _query_terms(query: str) -> List[str]:
         return [t for t in _TOKEN.findall(query.lower()) if t not in _STOP]
 
-    def recall(self, query: str, k: int = 5) -> List[Dict[str, Any]]:
-        """Recall past entries by keyword overlap, weighted by trust tier.
+    def recall(self, query: str, k: int = 5,
+               project: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Recall past entries via FTS5 (including Porter-stemmed and tag hits).
 
-        FTS5 narrows the candidate set fast; final ranking prefers higher-trust
-        tiers first, then keyword-overlap count, so a verified "bundled" technique
-        beats a raw transcript snippet for the same query.
+        Ordering: higher trust tier first, then exact-token overlap bonus, then
+        FTS5 BM25 rank (lower is better), then newest first (``-ts``), with
+        integer ``rowid`` as a deterministic tiebreaker.
         """
         terms = self._query_terms(query)
         if not terms:
             return []
         fts_q = " OR ".join(f'"{t}"' for t in terms)
+        sql = (
+            "SELECT rowid, ts, role, project, text, tags, trust_tier, "
+            "bm25(memory) AS rank FROM memory WHERE memory MATCH ?"
+        )
+        params: List[Any] = [fts_q]
+        if project is not None:
+            sql += " AND project = ?"
+            params.append(project)
         try:
-            rows = self._conn.execute(
-                "SELECT ts, role, text, tags, trust_tier FROM memory WHERE memory MATCH ?",
-                (fts_q,),
-            ).fetchall()
+            rows = self._conn.execute(sql, params).fetchall()
         except sqlite3.OperationalError:
             rows = []
 
-        scored: List[tuple] = []  # (tier_order, overlap, ts, row)
+        scored: List[tuple] = []  # (tier_order, -overlap, rank, -ts, rowid, row)
+        term_set = set(terms)
         for r in rows:
             body = ((r["text"] or "") + " " + (r["tags"] or "")).lower()
             toks = set(_TOKEN.findall(body))
-            overlap = len(set(terms) & toks)
-            if overlap:
-                weighted = _TIER_ORDER.get(r["trust_tier"], len(TIERS))
-                scored.append((weighted, -overlap, r["ts"], r))
-        # tier asc, overlap desc (negated), then recency desc
+            overlap = len(term_set & toks)
+            weighted = _TIER_ORDER.get(r["trust_tier"], len(TIERS))
+            rank = float(r["rank"]) if r["rank"] is not None else 0.0
+            ts = float(r["ts"]) if r["ts"] is not None else 0.0
+            rid = int(r["rowid"])
+            scored.append((weighted, -overlap, rank, -ts, rid, r))
         scored.sort()
         out = []
-        for _, _, _, r in scored[:k]:
+        for _, _, _, _, rid, r in scored[:k]:
             out.append({
-                "ts": r["ts"], "role": r["role"],
-                "text": r["text"], "tags": _parse_tags(r["tags"]),
-                "trust_tier": r["trust_tier"],
+                "id": rid, "ts": r["ts"], "role": r["role"],
+                "project": r["project"], "text": r["text"],
+                "tags": _parse_tags(r["tags"]), "trust_tier": r["trust_tier"],
             })
         return out
 
     def summary(self, last: int = 10) -> List[Dict[str, Any]]:
         """Most recent ``last`` entries (newest first), for conversation compaction."""
         rows = self._conn.execute(
-            "SELECT ts, role, text, tags, trust_tier FROM memory ORDER BY ts DESC LIMIT ?",
+            "SELECT rowid, ts, role, project, text, tags, trust_tier "
+            "FROM memory ORDER BY ts DESC, rowid DESC LIMIT ?",
             (last,),
         ).fetchall()
         return [{
-            "ts": r["ts"], "role": r["role"],
-            "text": r["text"], "tags": _parse_tags(r["tags"]),
-            "trust_tier": r["trust_tier"],
+            "id": r["rowid"], "ts": r["ts"], "role": r["role"],
+            "project": r["project"], "text": r["text"],
+            "tags": _parse_tags(r["tags"]), "trust_tier": r["trust_tier"],
         } for r in rows]
 
     def summarize(self, last: int = 10) -> str:
@@ -173,12 +238,12 @@ class SessionMemory:
 
     def __iter__(self):
         rows = self._conn.execute(
-            "SELECT ts, role, text, tags, trust_tier FROM memory ORDER BY ts"
+            "SELECT rowid, ts, role, project, text, tags, trust_tier FROM memory ORDER BY ts, rowid"
         ).fetchall()
         for r in rows:
-            yield {"ts": r["ts"], "role": r["role"],
-                   "text": r["text"], "tags": _parse_tags(r["tags"]),
-                   "trust_tier": r["trust_tier"]}
+            yield {"id": r["rowid"], "ts": r["ts"], "role": r["role"],
+                   "project": r["project"], "text": r["text"],
+                   "tags": _parse_tags(r["tags"]), "trust_tier": r["trust_tier"]}
 
 
 def _parse_tags(raw: str) -> List[str]:

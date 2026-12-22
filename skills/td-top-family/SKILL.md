@@ -14,7 +14,7 @@ description: Building and debugging TOP (texture) chains in TouchDesigner via TD
   `videodeviceinTOP`, `renderTOP`, `glslTOP`. Processing: `levelTOP`, `blurTOP`,
   `transformTOP`, `compositeTOP`, `lookupTOP`, `displaceTOP`, `feedbackTOP`.
 
-## Parameter names agents get wrong (TD 2025.33230)
+## Parameter names agents get wrong (TD 2025.33550)
 - Noise TOP: `period`, `amp`, `mono` (monochrome), `type`; resolution is the tuplet
   `resolution` -> `resolutionw` / `resolutionh` (`set_parameters {resolution: [w, h]}`).
 - Level TOP: `brightness1` (not `brightness`), `clampinput` menu

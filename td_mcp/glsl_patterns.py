@@ -29,14 +29,13 @@ void main() {
     "rgb_shift": {
         "description": "Chromatic aberration: offset R/G/B sampling.",
         "fragment": """
-uniform sampler2D sTD2DInputs[1];
 out vec4 fragColor;
 void main() {
   vec2 uv = vUV.st;
   float r = texture(sTD2DInputs[0], uv + vec2(0.01, 0.0)).r;
   float g = texture(sTD2DInputs[0], uv).g;
   float b = texture(sTD2DInputs[0], uv - vec2(0.01, 0.0)).b;
-  fragColor = vec4(r, g, b, 1.0);
+  fragColor = TDOutputSwizzle(vec4(r, g, b, 1.0));
 }
 """,
     },
@@ -48,26 +47,24 @@ out vec4 fragColor;
 vec3 hue(float h){ return clamp(abs(mod(h*6.0+vec3(0,4,2),6.0)-3.0)-1.0,0.0,1.0); }
 void main() {
   vec3 c = hue(fract(uTime * 0.1 + vUV.st.x));
-  fragColor = vec4(c, 1.0);
+  fragColor = TDOutputSwizzle(vec4(c, 1.0));
 }
 """,
     },
     "feedback_blend": {
         "description": "Blend current frame with previous (feedback source).",
         "fragment": """
-uniform sampler2D sTD2DInputs[2];
 out vec4 fragColor;
 void main() {
   vec4 cur = texture(sTD2DInputs[0], vUV.st);
   vec4 prev = texture(sTD2DInputs[1], vUV.st);
-  fragColor = mix(cur, prev, 0.85);
+  fragColor = TDOutputSwizzle(mix(cur, prev, 0.85));
 }
 """,
     },
     "kaleidoscope": {
         "description": "Mirror the UVs around the center for a kaleidoscope.",
         "fragment": """
-uniform sampler2D sTD2DInputs[1];
 out vec4 fragColor;
 void main() {
   vec2 uv = vUV.st * 2.0 - 1.0;
@@ -75,19 +72,18 @@ void main() {
   float r = length(uv);
   a = abs(mod(a, 1.0472) - 0.5236);
   uv = vec2(cos(a), sin(a)) * r;
-  fragColor = texture(sTD2DInputs[0], uv * 0.5 + 0.5);
+  fragColor = TDOutputSwizzle(texture(sTD2DInputs[0], uv * 0.5 + 0.5));
 }
 """,
     },
     "scanline": {
         "description": "CRT-style horizontal scanlines over the input.",
         "fragment": """
-uniform sampler2D sTD2DInputs[1];
 out vec4 fragColor;
 void main() {
   vec4 c = texture(sTD2DInputs[0], vUV.st);
   float s = 0.85 + 0.15 * sin(vUV.st.y * 800.0);
-  fragColor = vec4(c.rgb * s, 1.0);
+  fragColor = TDOutputSwizzle(vec4(c.rgb * s, 1.0));
 }
 """,
     },
@@ -96,41 +92,50 @@ void main() {
 # --- Ready-to-build network templates (operator lists) ---------------------
 NETWORK_TEMPLATES: Dict[str, Dict[str, object]] = {
     "audio_reactive": {
-        "description": "Audio Device In -> Beat/Filter -> Level -> Out",
+        "description": "Audio Device In -> Filter -> Math -> Null",
         "operators": [
             {"name": "audio_in", "type": "Audio Device In CHOP", "inputs": [None]},
             {"name": "filter", "type": "Filter CHOP", "inputs": ["audio_in"]},
-            {"name": "level", "type": "Level CHOP", "inputs": ["filter"]},
-            {"name": "null", "type": "Null CHOP", "inputs": ["level"]},
+            {"name": "math", "type": "Math CHOP",
+             "parameters": {"fromrange1": -1.0, "fromrange2": 1.0, "torange1": 0.0, "torange2": 1.0},
+             "inputs": ["filter"]},
+            {"name": "null", "type": "Null CHOP", "inputs": ["math"]},
         ],
     },
     "feedback": {
-        "description": "Noise -> Level -> Feedback -> Level -> Out",
+        "description": "Noise -> Feedback -> Level -> Composite -> Null",
         "operators": [
             {"name": "noise", "type": "Noise TOP", "inputs": [None]},
-            {"name": "level", "type": "Level TOP", "inputs": ["noise"]},
-            {"name": "feedback", "type": "Feedback TOP", "inputs": ["level"]},
-            {"name": "out", "type": "Null TOP", "inputs": ["feedback"]},
+            {"name": "feedback", "type": "Feedback TOP",
+             "parameters": {"top": "comp"}, "inputs": ["noise"]},
+            {"name": "level", "type": "Level TOP",
+             "parameters": {"opacity": 0.95}, "inputs": ["feedback"]},
+            {"name": "comp", "type": "Composite TOP",
+             "parameters": {"operand": "over"}, "inputs": ["noise", "level"]},
+            {"name": "out", "type": "Null TOP", "inputs": ["comp"]},
         ],
     },
     "render_scene": {
-        "description": "Geometry + Camera + Light -> Render -> Out",
+        "description": "Geometry + Camera + Light -> Render (path params) -> Null",
         "operators": [
             {"name": "geo", "type": "Geometry COMP", "inputs": [None]},
             {"name": "cam", "type": "Camera COMP", "inputs": [None]},
             {"name": "light", "type": "Light COMP", "inputs": [None]},
             {"name": "render", "type": "Render TOP",
-             "inputs": ["geo", "cam", "light"]},
+             "parameters": {"geometry": "geo", "camera": "cam", "lights": "light"},
+             "inputs": []},
             {"name": "out", "type": "Null TOP", "inputs": ["render"]},
         ],
     },
     "led_wall": {
-        "description": "Noise -> Resolution -> TOP to CHOP -> DMX Out",
+        "description": "Noise -> Resolution -> TOP to CHOP (path par) -> DMX Out",
         "operators": [
             {"name": "noise", "type": "Noise TOP", "inputs": [None]},
             {"name": "res", "type": "Resolution TOP", "inputs": ["noise"]},
-            {"name": "t2c", "type": "TOP to CHOP", "inputs": ["res"]},
-            {"name": "dmx", "type": "DMX Out CHOP", "inputs": ["t2c"]},
+            {"name": "t2c", "type": "TOP to CHOP",
+             "parameters": {"top": "res", "crop": "full"}, "inputs": []},
+            {"name": "dmx", "type": "DMX Out CHOP",
+             "parameters": {"interface": "artnet"}, "inputs": ["t2c"]},
         ],
     },
 }

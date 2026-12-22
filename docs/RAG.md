@@ -1,7 +1,6 @@
 # Retrieval
 
-**1.000 recall @k=5** with the full knowledge base, **0.991** curated-only. No
-API keys, no network, no GPU required.
+**1.000 recall @k=5** with the full knowledge base (TD 2025.33550 OfflineHelp: 12,211 chunks, MRR 0.864, nDCG 0.886) **and 1.000** in no-wiki CI mode (1,145 chunks, MRR 0.859, nDCG 0.882). Full eval completes in **~2.7 s** (down from 52 s via inverted-index sparse BM25/title scoring, corpus JSON caching, and per-wiki-page dedup). No API keys, no network, no GPU required.
 
 The design goal is narrow and worth stating: **an agent must never fabricate a
 parameter or operator name.** Everything below serves that.
@@ -14,8 +13,8 @@ Two layers, both local.
 
 | Layer | Chunks | Source | Build time |
 |---|---|---|---|
-| **Curated** | 1,091 | Hand-authored + merged operator corpus, ships with the repo | ~2 s |
-| **Wiki** | +8,511 | The offline `docs.derivative.ca` mirror TouchDesigner installs | ~17 s |
+| **Curated** | 1,145 | Hand-authored (param_catalog verified) + merged operator corpus, ships with the repo | ~1 s |
+| **Wiki** | +11,066 | The offline `docs.derivative.ca` mirror TouchDesigner 2025.33550 installs (`2,096` pages, newest root auto-selected) | ~40 s |
 
 ```bash
 uv run python -m td_mcp.kb.build_kb                       # curated — required

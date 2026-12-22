@@ -22,10 +22,28 @@ from typing import Dict, List, Optional
 # Each rule: (regex, cause, action, next_tools)
 _RULES: List[tuple] = [
     (
-        r"(connection refused|econnrefused|failed to connect|no connection|timed out|etimedout)",
-        "The TouchDesigner bridge is not reachable on the configured host/port.",
-        "Confirm the bridge Text DAT is running (`op('text1').module.start()`) and that TD_MCP_PORT matches. Verify the auth token is set.",
+        r"(remotedisconnected|connection reset|broken pipe)",
+        "The TouchDesigner bridge dropped the connection mid-request (likely restarting after a reload or deploy).",
+        "Wait a second and retry project_info to confirm the restarted bridge is answering.",
         ["project_info", "describe_td_tools"],
+    ),
+    (
+        r"(http 401|http 403|unauthorized)",
+        "The bridge rejected the Bearer token.",
+        "Confirm TD_MCP_AUTH_TOKEN matches the token printed by the td_mcp component (or clear the component's Token parameter so the env var is used).",
+        ["describe_td_tools"],
+    ),
+    (
+        r"(connection refused|winerror 10061|econnrefused|failed to connect|no connection|etimedout)",
+        "The TouchDesigner bridge is not reachable on the configured host/port.",
+        "Confirm TouchDesigner is running with the td_mcp component active and that TD_MCP_PORT matches. Verify TD_MCP_AUTH_TOKEN is set.",
+        ["project_info", "describe_td_tools"],
+    ),
+    (
+        r"(timeline is paused|main thread did not service|pump last ran)",
+        "TouchDesigner's main thread did not service the request (timeline paused, modal dialog, or long cook).",
+        "Call list_dialogs (runs off the main thread) to check for a modal dialog, press Play in TouchDesigner, or wait for a heavy cook to finish.",
+        ["list_dialogs", "project_info"],
     ),
     (
         r"(enotfound|name or service not known|getaddrinfo)",

@@ -76,8 +76,14 @@ def _match_menu(value: Any, menu: List[Any], cutoff: float = 0.6) -> Optional[An
 _ALIASES = {
     "resx": "resolutionw", "resy": "resolutionh", "res": "resolution",
     "width": "resolutionw", "height": "resolutionh",
-    "translate": "t", "rotate": "r", "scale": "s", "pivot": "p",
+    "translate": "t", "position": "t", "rotate": "r", "scale": "s", "pivot": "p",
     "opacity": "opacity", "color": "color",
+}
+
+#: Per-operator aliases that would be unsafe globally (e.g. 'filter' prefix-
+#: matches 'filterpersample' on Filter CHOP instead of 'type').
+_OP_ALIASES: Dict[str, Dict[str, str]] = {
+    "filterCHOP": {"filter": "type"},
 }
 
 
@@ -106,7 +112,7 @@ def _pick_op_type(op_type: Optional[str], params: Dict[str, Any]
 
 
 def _map_key(op_type: str, key: str, schema: Dict[str, Any],
-             tuplets: Dict[str, List[str]]) -> Tuple[Optional[str], str]:
+             tuplets: Dict[str, List[str]], val: Any = None) -> Tuple[Optional[str], str]:
     """``(name_or_tuplet, how)`` for one caller key; how is '' for exact."""
     if key in schema or key in tuplets:
         return key, ""
@@ -118,6 +124,10 @@ def _map_key(op_type: str, key: str, schema: Dict[str, Any],
     for tn in tuplets:
         if _norm(tn) == sq:
             return tn, "case"
+    # A list/tuple "position" means 3D Translate ('t'), not a scalar path-
+    # position float ('pos' on cameraCOMP/lightCOMP/geometryCOMP).
+    if sq == "position" and isinstance(val, (list, tuple)) and "t" in tuplets:
+        return "t", "alias"
     # The label an agent read off the UI: 'Clamp Input' -> 'clampinput'. A
     # tuplet's components share one label, so a label can name the tuplet.
     by_label: Dict[str, List[str]] = {}
@@ -130,6 +140,11 @@ def _map_key(op_type: str, key: str, schema: Dict[str, Any],
             return tn, "label"
         return names[0], "label"
     # Spellings other tools teach agents, honoured only when the target exists.
+    op_alias = (_OP_ALIASES.get(op_type) or {}).get(sq)
+    if op_alias and (op_alias in schema or op_alias in tuplets):
+        return op_alias, "alias"
+    if sq == "color" and "color" not in schema and "color" not in tuplets and "c" in tuplets:
+        return "c", "alias"
     alias = _ALIASES.get(sq)
     if alias and (alias in schema or alias in tuplets):
         return alias, "alias"
@@ -235,7 +250,7 @@ def resolve_parameters(op_type: Optional[str], params: Dict[str, Any]
     tuplets = _catalog.tuplets(ot)
 
     for raw_key, val in (params or {}).items():
-        mapped, how = _map_key(ot, raw_key, schema, tuplets)
+        mapped, how = _map_key(ot, raw_key, schema, tuplets, val=val)
         if mapped is None:
             ok = False
             hint = _catalog.suggest(ot, raw_key)

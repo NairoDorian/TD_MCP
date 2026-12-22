@@ -7,6 +7,7 @@ stores for anything matching a query. Pure stdlib; no observability dependency.
 
 from __future__ import annotations
 
+import time
 from typing import Any, Dict, List, Optional
 
 
@@ -20,6 +21,7 @@ class ActivityLog:
     def add(self, tool: str, args_summary: str = "", result_summary: str = "",
             duration_ms: float = 0.0, ok: bool = True) -> None:
         entry = {
+            "ts": round(time.time(), 3),
             "tool": tool,
             "args_summary": args_summary[:200],
             "result_summary": result_summary[:200],
@@ -37,7 +39,7 @@ class ActivityLog:
         lines = ["ts\ttool\targs_summary\tduration_ms\tok"]
         for e in self.list(limit):
             lines.append("\t".join([
-                "", e["tool"], e["args_summary"],
+                str(e.get("ts", "")), e["tool"], e["args_summary"],
                 str(e["duration_ms"]), str(e["ok"]),
             ]))
         return "\n".join(lines)
@@ -53,25 +55,37 @@ def get_activity_log():
     return _ACTIVITY_LOG
 
 
-def history_recall(query: str, k: int = 5) -> List[Dict[str, Any]]:
+def history_recall(query: str, k: int = 5,
+                   project: Optional[str] = None) -> List[Dict[str, Any]]:
     """Recall matching entries across session memory and technique store.
 
     Returns a combined list of hits tagged with their source
-    (``session`` or ``technique``), ranked by keyword overlap.
+    (``session`` or ``technique``), ranked by comparable relevance score.
     """
-    from td_mcp.memory import SessionMemory, TechniqueStore
+    from td_mcp.memory import SessionMemory, TechniqueStore, TIERS
 
+    tier_bonus = {t: (len(TIERS) - i) * 0.25 for i, t in enumerate(TIERS)}
     hits: List[Dict[str, Any]] = []
+    mem = None
     try:
-        for h in SessionMemory().recall(query, k=k):
-            hits.append({"source": "session", "trust_tier": h.get("trust_tier"),
+        mem = SessionMemory()
+        for rank, h in enumerate(mem.recall(query, k=k, project=project)):
+            score = round(1.0 + tier_bonus.get(h.get("trust_tier"), 0.0) - rank * 0.05, 4)
+            hits.append({"source": "session", "id": h.get("id"),
+                         "project": h.get("project"), "trust_tier": h.get("trust_tier"),
                          "role": h.get("role"), "text": h.get("text"),
-                         "ts": h.get("ts")})
+                         "ts": h.get("ts"), "score": score})
     except Exception:  # noqa: BLE001
         pass
+    finally:
+        if mem is not None:
+            mem.close()
+
+    ts_store = None
     try:
         q_terms = set(query.lower().split())
-        for t in TechniqueStore().list(limit=200):
+        ts_store = TechniqueStore()
+        for t in ts_store.list(limit=200):
             text = " ".join([t.get("name", ""), t.get("description", ""),
                              " ".join(json_loads(t.get("tags")) if t.get("tags") else [])]).lower()
             overlap = len(q_terms & set(text.split()))
@@ -79,12 +93,14 @@ def history_recall(query: str, k: int = 5) -> List[Dict[str, Any]]:
                 hits.append({"source": "technique", "id": t.get("id"),
                              "name": t.get("name"), "state": t.get("state"),
                              "description": t.get("description"),
-                             "score": overlap})
+                             "score": float(overlap)})
     except Exception:  # noqa: BLE001
         pass
+    finally:
+        if ts_store is not None:
+            ts_store.close()
 
-    if "technique" in {h.get("source") for h in hits}:
-        hits.sort(key=lambda h: -(h.get("score", 0)))
+    hits.sort(key=lambda h: (-float(h.get("score", 0.0)), -(float(h.get("ts") or 0.0))))
     return hits[:k]
 
 

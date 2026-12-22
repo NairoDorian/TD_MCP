@@ -20,6 +20,7 @@ that doesn't exist locally still contributes its rank.
 
 import collections
 import concurrent.futures
+import heapq
 import os
 import sqlite3
 
@@ -43,8 +44,18 @@ class BM25Strategy(Strategy):
         self.index = index
 
     def candidates(self, qt, query, query_vec, k):
-        scores = self.index.bm25(qt)
-        order = sorted(range(self.index.N), key=lambda i: -scores[i])
+        sparse = self.index.bm25_sparse(qt)
+        if not sparse:
+            return [LOCAL_PREFIX + self.index.chunks[i]["id"]
+                    for i in range(min(k, self.index.N))]
+        order = heapq.nlargest(k, sparse, key=lambda i: (sparse[i], -i))
+        if len(order) < min(k, self.index.N):
+            seen = set(order)
+            for i in range(self.index.N):
+                if i not in seen:
+                    order.append(i)
+                    if len(order) >= k:
+                        break
         return [LOCAL_PREFIX + self.index.chunks[i]["id"] for i in order[:k]]
 
 
@@ -56,7 +67,7 @@ class DenseStrategy(Strategy):
         if not (self.index.encode and self.index.vectors):
             return []
         scores = self.index.dense(query, query_vec=query_vec)
-        order = sorted(range(self.index.N), key=lambda i: -scores[i])
+        order = heapq.nlargest(k, range(self.index.N), key=lambda i: (scores[i], -i))
         return [LOCAL_PREFIX + self.index.chunks[i]["id"] for i in order[:k]]
 
 
@@ -72,7 +83,7 @@ class HyDEStrategy(Strategy):
         hyp = "A TouchDesigner documentation page describing: " + query
         qv = self.index.encode([hyp])[0]
         scores = self.index.dense(hyp, query_vec=qv)
-        order = sorted(range(self.index.N), key=lambda i: -scores[i])
+        order = heapq.nlargest(k, range(self.index.N), key=lambda i: (scores[i], -i))
         return [LOCAL_PREFIX + self.index.chunks[i]["id"] for i in order[:k]]
 
 
@@ -95,10 +106,18 @@ class TitleStrategy(Strategy):
         self.w = w
 
     def candidates(self, qt, query, query_vec, k):
-        s = set(qt)
-        scores = [self.w * (len(s & self.index.title_tokens[i]) / max(len(s), 1))
-                  for i in range(self.index.N)]
-        order = sorted(range(self.index.N), key=lambda i: -scores[i])
+        sparse = self.index.title_scores_sparse(qt)
+        if not sparse:
+            return [LOCAL_PREFIX + self.index.chunks[i]["id"]
+                    for i in range(min(k, self.index.N))]
+        order = heapq.nlargest(k, sparse, key=lambda i: (sparse[i], -i))
+        if len(order) < min(k, self.index.N):
+            seen = set(order)
+            for i in range(self.index.N):
+                if i not in seen:
+                    order.append(i)
+                    if len(order) >= k:
+                        break
         return [LOCAL_PREFIX + self.index.chunks[i]["id"] for i in order[:k]]
 
 
@@ -120,19 +139,35 @@ _PARAM_WORDS = {"parameter", "parameters", "param", "params", "par", "pars",
                 "value", "values"}
 
 
+_OP_LABEL_CACHE = (None, None)
+
+
 def _named_op_types(tokens):
     """opTypes whose label words and family all appear in ``tokens``."""
+    global _OP_LABEL_CACHE
     try:
         from td_mcp.kb import param_catalog
     except Exception:  # noqa: BLE001
         return set()
+    cache_key = param_catalog.build()
+    if _OP_LABEL_CACHE[0] != cache_key or _OP_LABEL_CACHE[1] is None:
+        by_fam = collections.defaultdict(list)
+        for op_type in param_catalog.op_types():
+            info = param_catalog.op_info(op_type) or {}
+            words = tuple((info.get("label") or "").lower().split())
+            fam = (info.get("family") or "").lower()
+            if words and fam:
+                by_fam[fam].append((op_type, words))
+        _OP_LABEL_CACHE = (cache_key, dict(by_fam))
+    by_fam = _OP_LABEL_CACHE[1]
     out = set()
-    for op_type in param_catalog.op_types():
-        info = param_catalog.op_info(op_type) or {}
-        words = (info.get("label") or "").lower().split()
-        fam = (info.get("family") or "").lower()
-        if words and fam in tokens and all(w in tokens for w in words):
-            out.add(op_type)
+    for fam in tokens:
+        entries = by_fam.get(fam)
+        if not entries:
+            continue
+        for op_type, words in entries:
+            if all(w in tokens for w in words):
+                out.add(op_type)
     return out
 
 
@@ -142,15 +177,26 @@ class SourceBM25Strategy(Strategy):
         self.source = source
         self.idx = [i for i, c in enumerate(index.chunks)
                   if c.get("category") == source]
+        self.idx_set = set(self.idx)
 
     def name(self):
         return f"BM25[{self.source}]"
 
-    def candidates(self, qt, query, query_vec, k):
+    def candidates(self, qt, query, query_vec, k, sparse_scores=None):
         if not self.idx:
             return []
-        scores = self.index.bm25(qt)
-        sub = sorted(self.idx, key=lambda i: -scores[i])
+        sparse = self.index.bm25_sparse(qt) if sparse_scores is None else sparse_scores
+        hits = [i for i in sparse if i in self.idx_set]
+        if len(hits) >= k:
+            sub = heapq.nlargest(k, hits, key=lambda i: (sparse[i], -i))
+        else:
+            sub = sorted(hits, key=lambda i: (-sparse[i], i))
+            seen = set(sub)
+            for i in self.idx:
+                if i not in seen:
+                    sub.append(i)
+                    if len(sub) >= k:
+                        break
         return [LOCAL_PREFIX + self.index.chunks[i]["id"] for i in sub[:k]]
 
 
@@ -382,6 +428,27 @@ class ParallelRetriever:
                 pass
         self._idmap = None
         self._op_title_map_cache = None
+        self._op_match_cache = (None, None)
+        # Precomputed lookup tables avoid full-corpus linear scans on every query.
+        alias_map = collections.defaultdict(list)
+        overview_uris = []
+        audio_tut_uris = []
+        for c in self.index.chunks:
+            uri = LOCAL_PREFIX + c["id"]
+            for a in c.get("aliases") or []:
+                al = a.lower()
+                if uri not in alias_map[al]:
+                    alias_map[al].append(uri)
+            title = (c.get("title") or "").lower()
+            if "overview" in title or "family overview" in title:
+                overview_uris.append(uri)
+            if c.get("category") == "tutorial":
+                text = (c.get("text") or "").lower()
+                if "export" in text and ("chop" in text or "parameter" in text):
+                    audio_tut_uris.append(uri)
+        self._alias_map = dict(alias_map)
+        self._overview_uris = overview_uris
+        self._audio_tutorial_uris = audio_tut_uris
 
     def _chunk_by_id(self, cid):
         if self._idmap is None:
@@ -423,12 +490,58 @@ class ParallelRetriever:
                 if t.endswith("s") and t[:-1] in ("pop", "sop", "top", "chop", "dat", "mat", "comp"):
                     qt_stemmed[i] = t[:-1]
 
-        ranked = [[] for _ in self.strategies]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(self.strategies)) as ex:
-            futs = [ex.submit(s.candidates, qt_stemmed, query, query_vec, self.rrf_k)
-                   for s in self.strategies]
-            for i, f in enumerate(futs):
-                ranked[i] = f.result()
+        # Score lexical BM25 + title ONCE per query (inverted index), instead
+        # of spawning 7 threads that each rescan all N documents. Only use the
+        # thread pool when slow/IO strategies (dense/remote/wiki) are active.
+        bm25_sparse = None
+        title_sparse = None
+        async_strats = []
+        ranked = []
+        for s in self.strategies:
+            if isinstance(s, BM25Strategy):
+                if bm25_sparse is None:
+                    bm25_sparse = self.index.bm25_sparse(qt_stemmed)
+                order = heapq.nlargest(self.rrf_k, bm25_sparse, key=lambda i: (bm25_sparse[i], -i))
+                if len(order) < min(self.rrf_k, self.index.N):
+                    seen = set(order)
+                    for i in range(self.index.N):
+                        if i not in seen:
+                            order.append(i)
+                            if len(order) >= self.rrf_k:
+                                break
+                ranked.append([LOCAL_PREFIX + self.index.chunks[i]["id"] for i in order])
+            elif isinstance(s, SourceBM25Strategy):
+                if bm25_sparse is None:
+                    bm25_sparse = self.index.bm25_sparse(qt_stemmed)
+                ranked.append(s.candidates(qt_stemmed, query, query_vec, self.rrf_k,
+                                           sparse_scores=bm25_sparse))
+            elif isinstance(s, TitleStrategy):
+                if title_sparse is None:
+                    title_sparse = self.index.title_scores_sparse(qt_stemmed)
+                if s.w != self.index.title_w and title_sparse and self.index.title_w:
+                    scale = s.w / self.index.title_w
+                    order = heapq.nlargest(self.rrf_k, title_sparse,
+                                           key=lambda i: (title_sparse[i] * scale, -i))
+                else:
+                    order = heapq.nlargest(self.rrf_k, title_sparse,
+                                           key=lambda i: (title_sparse[i], -i))
+                if len(order) < min(self.rrf_k, self.index.N):
+                    seen = set(order)
+                    for i in range(self.index.N):
+                        if i not in seen:
+                            order.append(i)
+                            if len(order) >= self.rrf_k:
+                                break
+                ranked.append([LOCAL_PREFIX + self.index.chunks[i]["id"] for i in order])
+            else:
+                async_strats.append(s)
+
+        if async_strats:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(async_strats)) as ex:
+                futs = [ex.submit(s.candidates, qt_stemmed, query, query_vec, self.rrf_k)
+                        for s in async_strats]
+                for f in futs:
+                    ranked.append(f.result())
 
         rrf = collections.Counter()
         for keys in ranked:
@@ -456,21 +569,15 @@ class ParallelRetriever:
                             or t[:-1] in ("pop", "sop", "top", "chop", "dat", "mat", "comp") and t.endswith("s")]
             workflow_words = ("simulation", "setup", "recipe", "workflow", "reactive", "particle")
             if family_hints and any(t in qt for t in workflow_words):
-                for c in self.index.chunks:
-                    title = (c.get("title") or "").lower()
-                    if "overview" in title or "family overview" in title:
-                        rrf[LOCAL_PREFIX + c["id"]] += self.operator_boost * 0.75
+                for uri in self._overview_uris:
+                    rrf[uri] += self.operator_boost * 0.75
 
             # Tutorial-workflow boost: when the query explicitly carries an
             # "audio reactive"-style intent (not just "audio"), boost tutorial
             # chunks with export/parameter wording.
             if "audio" in qt and any(t in qt for t in ("reactive", "setup")):
-                for c in self.index.chunks:
-                    if c.get("category") != "tutorial":
-                        continue
-                    text = (c.get("text") or "").lower()
-                    if "export" in text and ("chop" in text or "parameter" in text):
-                        rrf[LOCAL_PREFIX + c["id"]] += self.operator_boost * 0.5
+                for uri in self._audio_tutorial_uris:
+                    rrf[uri] += self.operator_boost * 0.5
 
         if category != "parameters":
             self._gate_parameter_tables(rrf, qt)
@@ -547,14 +654,9 @@ class ParallelRetriever:
             # chunk's alias ("movie" -> Movie File In TOP) boosts that chunk —
             # exact-alias-only so short queries don't spray boosts.
             if len(ql.split()) <= 2:
-                keys = []
-                for c in self.index.chunks:
-                    if ql in [a.lower() for a in (c.get("aliases") or [])]:
-                        uri = LOCAL_PREFIX + c["id"]
-                        if uri not in keys:
-                            keys.append(uri)
-                if keys:
-                    return keys
+                alias_hits = self._alias_map.get(ql)
+                if alias_hits:
+                    return list(alias_hits)
             if self._op_title_map_cache is None:
                 m = {}
                 for c in self.index.chunks:
@@ -564,28 +666,34 @@ class ParallelRetriever:
                     if title:
                         m.setdefault(title, []).append(LOCAL_PREFIX + c["id"])
                 self._op_title_map_cache = m
+            ops_id = id(ops)
+            if self._op_match_cache[0] != ops_id or self._op_match_cache[1] is None:
+                table = []
+                for key, rec in ops.items():
+                    name = (rec.get("displayName") or rec.get("name") or "").lower()
+                    if not name:
+                        continue
+                    uris = tuple(self._op_title_map_cache.get(name, ()))
+                    if not uris:
+                        continue
+                    aliases = tuple(
+                        a.lower() for a in (rec.get("aliases") or ())
+                        if len(a.split()) >= 2
+                    )
+                    table.append((name, key.lower(), aliases, uris))
+                self._op_match_cache = (ops_id, table)
             keys = []
+            seen = set()
             # Only boost when the FULL operator name appears in the query —
             # single-token probes like "top" would match 100+ TOP operators.
-            for key, rec in ops.items():
-                name = (rec.get("displayName") or rec.get("name") or "").lower()
-                if not name:
-                    continue
-                if name in ql or key.lower() in ql:
-                    uris = self._op_title_map_cache.get(name, [])
+            for name, key_low, aliases, uris in self._op_match_cache[1]:
+                matched = (name in ql or key_low in ql
+                           or any(al in ql for al in aliases))
+                if matched:
                     for uri in uris:
-                        if uri not in keys:
+                        if uri not in seen:
+                            seen.add(uri)
                             keys.append(uri)
-                    continue
-                # Aliases with 2+ words are precise enough to boost too.
-                for alias in rec.get("aliases") or []:
-                    al = alias.lower()
-                    if len(al.split()) >= 2 and al in ql:
-                        uris = self._op_title_map_cache.get(name, [])
-                        for uri in uris:
-                            if uri not in keys:
-                                keys.append(uri)
-                        break
             return keys
         except Exception:  # noqa: BLE001
             return []
@@ -594,11 +702,20 @@ class ParallelRetriever:
         """Resolve fused RRF document URIs into (chunk, score) results."""
         fused = sorted(rrf.keys(), key=lambda key: -rrf[key])
         out = []
+        seen_wiki_pages = set()
         for key in fused:
             if key.startswith(LOCAL_PREFIX):
-                c = self._chunk_by_id(key[len(LOCAL_PREFIX):])
+                cid = key[len(LOCAL_PREFIX):]
+                c = self._chunk_by_id(cid)
                 if c is None or not self._pass(c, family, category, version, source):
                     continue
+                if cid.startswith("wiki_"):
+                    # Keep at most one section chunk per wiki page so a long
+                    # page cannot crowd out distinct operators or recipes.
+                    page = cid.split("__", 1)[0]
+                    if page in seen_wiki_pages:
+                        continue
+                    seen_wiki_pages.add(page)
                 out.append((c, round(rrf[key], 4)))
             elif key.startswith(WIKI_PREFIX):
                 doc = self.wiki_docs.get(key)

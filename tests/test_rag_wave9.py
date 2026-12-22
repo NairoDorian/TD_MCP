@@ -18,7 +18,7 @@ def test_plural_stemming_pops():
     pr = _pr()
     res = pr.search("particle simulation with pops", k=8)
     ids = [c["id"] for c, _ in res]
-    assert "pop_solver" in ids, ids
+    assert "particle_pop" in ids, ids
     assert "pops_family_overview" in ids, ids
 
 

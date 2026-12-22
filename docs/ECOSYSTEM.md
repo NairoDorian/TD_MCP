@@ -132,6 +132,8 @@ source of `td-mcp`'s schema↔handler parity tests and traceback redaction.
 | `jlopesmo/TDflowMCP` | Permission model, audit store, project memory, 17 architecture decision records |
 | `GaNotchVFX/touchbridge` | Async file bridge, never-overwrite saves, GPU cost measurement |
 | `skylarbarrera/nyan` | A typed `.toe` parser and a guide to editing an expansion and collapsing it back (TD_MCP 1.16 does this as `td_project_edit`, every byte rule re-measured and each file proved by re-expanding it) |
+| `gri-i/tdmcp` | Live search, extension reinit, DAT patch/GLSL compile feedback, `Momentary` `pulse(frames=1)` and Windows `os.kill` trap notes |
+| `TrueFiasco/touchdesigner-mcp-tests` | Standalone evaluation and test fixtures for TouchDesigner MCP servers |
 
 ---
 
@@ -147,13 +149,13 @@ which buys JSON-RPC + Streamable HTTP + SSE + WebSocket + a chat UI from one
 implementation, and costs explicit threading discipline. The trade is discussed
 in [TOUCHDESIGNER_COMPONENT.md](TOUCHDESIGNER_COMPONENT.md#why-td-mcp-does-not-use-a-web-server-dat).
 
-**Depth over breadth.** 103 tools against tdmcp's 355. `td-mcp` prefers
+**Depth over breadth.** 128 tools against tdmcp's 355 (trimmable via `TD_MCP_TOOL_PROFILE=core|build|full`). `td-mcp` prefers
 risk-tiered tools that return recovery hints over a tool per operator.
 
 **Local-first.** No API keys, no network. Dense vectors and reranking are opt-in
 extras; the default path is pure-Python BM25 over a corpus that ships with the
-repo, and the full 9,602-chunk KB is built from the offline mirror TouchDesigner
-already installs on your disk.
+repo, and the full 12,211-chunk KB is built from the offline mirror TouchDesigner
+2025.33550 already installs on your disk.
 
 ---
 

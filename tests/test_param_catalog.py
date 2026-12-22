@@ -1,6 +1,6 @@
 """The live-probed parameter catalog and everything that now reads it.
 
-Every fact asserted here was read off TouchDesigner 2025.33230 by
+Every fact asserted here was read off TouchDesigner 2025.33550 by
 ``scripts/probe_param_catalog_td.py``; several were first documented by other
 projects the hard way (Embody v6.2.51 / v6.2.65, Derivative TDMCP #13).
 """
@@ -20,7 +20,7 @@ pytestmark = pytest.mark.skipif(not pc.available(), reason="param catalog not pr
 class TestCatalogShape:
     def test_every_family_probed_with_no_failures(self):
         stats = pc.stats()
-        assert stats["build"] == "2025.33230"
+        assert stats["build"] == "2025.33550"
         assert set(stats["families"]) == {"TOP", "CHOP", "SOP", "POP", "DAT", "MAT", "COMP"}
         assert stats["operators"] >= 650
         assert stats["parameters"] > 20000

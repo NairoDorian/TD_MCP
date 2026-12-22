@@ -4,6 +4,43 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [1.21.0] - 2026-12-22 — TD 2025.33550 parity, 19x faster RAG, 5 new live tools, KB & generator overhaul
+
+### Added
+- **5 new live tools** (62 live tools total: 61 bridge handlers + `get_non_default_params`; 128 tools across both servers):
+  - `edit_custom_parameters` (`list | add | update | remove | remove_page`): enforces `^[A-Z][a-z0-9]*$`, rejects non-primitive `default` values, sets `default` + `val`, self-guarded against `td_mcp`, `DESTRUCTIVE` for `remove`/`remove_page`.
+  - `search_network`: zero-cook regex search across `name`, `comment`, `par`, `dat`, and `tags` using an explicit BFS walk (avoiding TD's exact-depth `findChildren(depth=N)` trap).
+  - `reinit_extensions`: calls `initializeExtensions()` and reads `scriptErrors()` (gated by `ALLOW_EXEC`, `WRITE_CHECKPOINT`, self-guarded).
+  - `list_dialogs` / `dismiss_dialog`: HTTP-thread Win32 `EnumWindows`/`PostMessageW` tools that remain reachable when a modal dialog blocks TD's main thread; protect main windows and floating operator viewers.
+- **Tool profiles (`TD_MCP_TOOL_PROFILE=core|build|full`, default `full`)** on both `server_live` and `server_offline`.
+- **Enhanced `set_dat_text`**: added `mode="replace"|"append"|"patch"` (`find`/`replace`), instant sibling GLSL `shader_errors` reporting, and synced-DAT disk-write/re-run warning in tool metadata.
+- **Collision-free `capture_viewport`**: writes to `<temp>/td_mcp_captures/capture_<hex>.png`, protects the just-written capture during pruning (`TD_MCP_CAPTURE_KEEP`, default `30`), and downscales TOP captures to `width` preserving aspect ratio via `cv2` (with graceful fallback).
+- **MCP resources & titles**: human-readable `title` on every live and offline tool; `_live_list_resources` / `_live_read_resource` expose `td://project/`, `td://errors/project1`, and `td://node/project1`; `_classify_transport_error()` classifies transport failures cleanly.
+- **New test suites**: `tests/test_kb_truth.py`, `tests/test_generators_valid.py`, `tests/test_tool_profiles.py`, and `tests/test_bridge_wave18.py`.
+- **Upstream sync report**: `UPSTREAM_SYNC_2026-12-22.md` covering 57 pulled sibling repos + 2 newly cloned (`touchdesigner-mcp-tests`, `tdmcp-gri-i`).
+
+### Fixed
+- **Security (`bridge/td_mcp_bridge.py`)**: closed `ALLOW_EXEC=0` bypass in `_do_build_network` where `params` (vs `parameters`) bypassed `code_bearing_sources`.
+- **Duplicate chunk IDs in `td_mcp/kb/build_kb.py`**: `rec = {"id": cid}; rec.update(r)` silently overwrote deduplicated IDs with `r["id"]`, producing 46 duplicate wiki IDs that doubled RRF scores (e.g. TouchEngine Unreal feedback beating `feedback_trails_recipe`). Fixed to `rec = dict(r); rec["id"] = cid` and added `test_chunks_jsonl_has_unique_ids`.
+- **Curated KB overhaul (`td_mcp/kb/build_kb.py`)**: fixed all 37 wrong-family/missing/Houdini operator records (added `MAT` family, replaced 7 Houdini POPs with real TD POPs including `colormixPOP` and `delaunayPOP`, converted `POPs family overview` to `tut()`) plus 8 factual/prose bugs (`Blur TOP`, `Composite TOP`, `Feedback TOP`, `Level TOP`, `OP_Class`, GLSL templates/uniforms, `Timeline control`, `Perform Mode / Windowing`).
+- **Generators, templates & GLSL patterns (`td_mcp/generators.py`, `td_mcp/glsl_patterns.py`)**: fixed all 10 generators (including removing bogus `Geometry COMP` SOP inputs exposed by live TD verification and filling `sdCircle` SDF), all 4 `NETWORK_TEMPLATES`, and all 6 `GLSL_PATTERNS` (no `sTD2DInputs` redeclarations).
+- **Validator & resolver (`td_mcp/validation.py`, `td_mcp/param_resolver.py`)**: validate merged `params`+`parameters`, tighten `_COMPAT`, add Stage 5 `INPUT_OUT_OF_RANGE`, alias `filterCHOP.filter -> type`, `lightCOMP.color -> c`, and list-valued `position -> t` before scalar label `pos`.
+- **Memory, activity, agent, server parity & recovery**: fixed `memory.py` FTS5 tag indexing, Porter-stemmed recall, recency/tie sorting, `project` scoping, `delete()`, legacy migration; `activity.py` timestamps & comparable scores; `bridge/td_mcp_agent.py` mojibake, session dict/str handling, and `step_results` accumulation; `server_offline.py` `td_build_3d_scene` dispatch (66 listed == 66 dispatched), `is_error`, `MCP_AVAILABLE` guard, `docs_version` reuse; `server_live.py` `_anchor_pr` cache and `create_server()` kwargs; `scripts/generate_summary.py` offline tool counting; `td_mcp/tools/recovery.py` transport/auth/paused-timeline rules.
+- **Wiki auto-detect (`td_mcp/kb/wiki_ingest.py`)**: sorts `TouchDesigner*` OfflineHelp roots newest-first (auto-selects `2025.33550`, 2,096 pages -> 11,066 wiki chunks).
+
+### Changed & Measured
+- **Param catalog (`2025.33230 -> 2025.33550`, sanitized)**: `659 -> 661` ops (+2: `colormixPOP`, `delaunayPOP`), `21,820 -> 21,887` pars (+67), `0` failures.
+- **RAG latency & quality** (inverted index + sparse BM25/title + corpus `_JSON_CACHE` + per-wiki-page dedup):
+  - Eval runtime: `51.988s -> 2.744s` (**19x faster**).
+  - Full-wiki KB (`9,642 -> 12,211` chunks, 52 queries):
+    - `k=1`: recall `0.676 -> 0.702`, MRR `0.769 -> 0.808`, nDCG `0.769 -> 0.808`
+    - `k=3`: recall `0.910 -> 0.949`, MRR `0.817 -> 0.856`, nDCG `0.825 -> 0.861`
+    - `k=5`: recall `1.000 -> 1.000`, MRR `0.836 -> 0.864`, nDCG `0.866 -> 0.886`, `version_violations=0`, `resolved=12211/12211`, `unresolved=0`.
+  - No-wiki KB (CI, 1,145 chunks, 45 queries): `k=5` recall `1.000`, MRR `0.859`, nDCG `0.882`, `version_violations=0`.
+- **Live TD 2025.33550 verification**: `live_smoke.py` 42/42, `demo_build.py` 9/9, `live_journal.py` 9/9, `live_toe_edit.py` 18/18, live generators (`feedback`, `3d_scene`, `glsl`) 3/3 (`0` errors, non-black).
+
+---
+
 ## [1.20.1] - 2026-12-02 — The study runs its own TouchDesigner
 
 ### Fixed

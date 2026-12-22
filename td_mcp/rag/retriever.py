@@ -11,11 +11,12 @@ Pure standard library is enough for BM25 + TF-IDF. Real vectors are
 opt-in so the package runs with zero install.
 """
 
+import heapq
 import json
 import math
 import os
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 
 TOKEN_RE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 
@@ -124,46 +125,76 @@ class Index:
         }
         self.doc_tf = [Counter(toks) for toks in self.doc_tokens]
         self.doc_len = [len(t) for t in self.doc_tokens]
+        # Inverted postings index for O(sum df(q)) BM25 / TF-IDF instead of
+        # scanning all N documents for every query token.
+        postings = defaultdict(list)
+        for i, tf_map in enumerate(self.doc_tf):
+            for tok, f in tf_map.items():
+                postings[tok].append((i, f))
+        self.postings = dict(postings)
+        if self.N and self.avgdl > 0.0:
+            k1, b, avgdl = self.k1, self.b, self.avgdl
+            self._dl_norm = [k1 * (1.0 - b + b * dl / avgdl) for dl in self.doc_len]
+        else:
+            self._dl_norm = [self.k1] * self.N
         # Title + aliases are strong relevance signal and the most
         # reliable "nickname" recall path (e.g. "movie" -> Movie File In TOP).
         self.title_tokens = []
-        for c in chunks:
+        title_postings = defaultdict(list)
+        for i, c in enumerate(chunks):
             toks = set(tokenize(c.get("title", "")))
             for a in c.get("aliases", []) or []:
                 toks |= set(tokenize(a))
             self.title_tokens.append(toks)
+            for tok in toks:
+                title_postings[tok].append(i)
+        self.title_postings = dict(title_postings)
+
+    def bm25_sparse(self, qt):
+        """Sparse BM25 scores: ``{doc_idx: score}`` for matching docs only."""
+        if self.N == 0:
+            return {}
+        scores = {}
+        k1_plus_1 = self.k1 + 1.0
+        dl_norm = self._dl_norm
+        postings = self.postings
+        idf_map = self.idf
+        for q in set(qt):
+            idf = idf_map.get(q)
+            if not idf:
+                continue
+            for i, f in postings.get(q, ()):
+                scores[i] = scores.get(i, 0.0) + idf * (f * k1_plus_1 / (f + dl_norm[i]))
+        return scores
 
     def bm25(self, qt):
         if self.N == 0:
             return []
         scores = [0.0] * self.N
-        for q in set(qt):
-            idf = self.idf.get(q, 0.0)
-            for i in range(self.N):
-                f = self.doc_tf[i].get(q, 0)
-                if f == 0:
-                    continue
-                dl = self.doc_len[i]
-                denom = f * (self.k1 + 1) / (f + self.k1 * (1 - self.b + self.b * dl / self.avgdl))
-                scores[i] += idf * denom
+        for i, sc in self.bm25_sparse(qt).items():
+            scores[i] = sc
         return scores
 
     def tfidf_dense(self, qt):
         if self.N == 0:
             return []
         qtf = Counter(qt)
-        qvec = {t: self.idf.get(t, 0.0) * c for t, c in qtf.items()}
+        idf_map = self.idf
+        postings = self.postings
+        dots = {}
+        norms = {}
+        for t, c in qtf.items():
+            idf = idf_map.get(t)
+            if not idf:
+                continue
+            w = idf * c
+            for i, dtf in postings.get(t, ()):
+                dw = idf * dtf
+                dots[i] = dots.get(i, 0.0) + w * dw
+                norms[i] = norms.get(i, 0.0) + dw * dw
         scores = [0.0] * self.N
-        for i in range(self.N):
-            dot = 0.0
-            norm = 0.0
-            for t, w in qvec.items():
-                dtf = self.doc_tf[i].get(t, 0)
-                if dtf:
-                    dw = self.idf.get(t, 0.0) * dtf
-                    dot += w * dw
-                    norm += dw * dw
-            scores[i] = dot / (math.sqrt(norm) or 1.0)
+        for i, dot in dots.items():
+            scores[i] = dot / (math.sqrt(norms[i]) or 1.0)
         return scores
 
     def dense(self, query, query_vec=None):
@@ -180,16 +211,33 @@ class Index:
             scores[i] = num / denom
         return scores
 
+    def title_scores_sparse(self, qt):
+        """Sparse title/alias overlap scores: ``{doc_idx: score}``."""
+        if self.N == 0:
+            return {}
+        s = set(qt)
+        if not s:
+            return {}
+        step = self.title_w / len(s)
+        tp = self.title_postings
+        counts = {}
+        for tok in s:
+            for i in tp.get(tok, ()):
+                counts[i] = counts.get(i, 0.0) + step
+        return counts
+
     def title_scores(self, qt):
         if self.N == 0:
             return []
-        s = set(qt)
-        return [self.title_w * (len(s & self.title_tokens[i]) / max(len(s), 1))
-                for i in range(self.N)]
+        scores = [0.0] * self.N
+        for i, sc in self.title_scores_sparse(qt).items():
+            scores[i] = sc
+        return scores
 
     def rank(self, scores, k):
-        order = sorted(range(self.N), key=lambda i: -scores[i])
-        return order[:k]
+        if k <= 0 or self.N == 0:
+            return []
+        return heapq.nlargest(k, range(self.N), key=lambda i: scores[i])
 
 
 class Retriever:

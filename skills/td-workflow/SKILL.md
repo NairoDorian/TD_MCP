@@ -83,7 +83,10 @@ The **live** bridge acts inside a running TouchDesigner, one undo step per call.
   Naming a higher block adds blocks (`notes.sequences_grown`), so count before you
   write; `describe_op_type` reports each type's `sequences`.
 - Paths are exact: a wildcard is refused (TouchDesigner would pick one arbitrary
-  match). Use `find_nodes(query='noise*')` to expand a pattern first.
+  match). Use `find_nodes(query='noise*')` to expand a pattern first, or
+  `search_network` for zero-cook regex search across names, comments, parameters,
+  DAT text, and tags. If a modal dialog stalls the main thread, use
+  `list_dialogs` / `dismiss_dialog` (HTTP-thread tools).
 - Wires join siblings only; to use an operator from another COMP, reference it
   with a Select operator (`connect_nodes` says which parameter).
 - `get_parameters` reports `eval()` values; `modes` shows expressions / binds / exports.

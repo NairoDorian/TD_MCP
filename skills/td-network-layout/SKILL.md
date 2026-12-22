@@ -26,7 +26,8 @@ description: Placing and tidying operators in a TouchDesigner network through TD
 - End every chain in a null named for what reads it; other operators reference the
   null, so the chain behind it can change freely.
 - After `rename_node`, references in other operators' parameters, expressions and DAT
-  text do not follow -- `find_nodes` and re-point them.
+  text do not follow -- use `search_network` (zero-cook regex across names, comments,
+  parameters, DAT text, and tags) or `find_nodes` and re-point them.
 
 ## Final tidy (after verification passes)
 1. `validate_network` -> fix overlaps and origin nodes.

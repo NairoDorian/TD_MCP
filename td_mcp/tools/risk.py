@@ -124,6 +124,8 @@ RISK_CLASS = {
     "validate_network":      "READ_ONLY",
     "health":                "READ_ONLY",
     "find_nodes":            "READ_ONLY",
+    "search_network":        "READ_ONLY",
+    "list_dialogs":          "READ_ONLY",
 
     # Live bridge tools — additive writers
     "create_node":           "WRITE_ADDITIVE",
@@ -152,12 +154,14 @@ RISK_CLASS = {
     "import_recipe":         "WRITE_ADDITIVE",
     "save_tox":              "WRITE_ADDITIVE",
     "annotate":              "WRITE_ADDITIVE",  # action=delete removes one annotation
+    "edit_custom_parameters": "WRITE_ADDITIVE",  # action=remove|remove_page is DESTRUCTIVE
     "timeline":              "WRITE_ADDITIVE",
 
     # Live bridge tools — mutating but idempotent
     # Clearing a stale script-error badge changes no content and re-running it
     # is a no-op, so it is a checkpoint-class write rather than an additive one.
     "clear_script_errors":   "WRITE_CHECKPOINT",
+    "reinit_extensions":     "WRITE_CHECKPOINT",
 
     # Live bridge tools — destructive
     "delete_node":           "DESTRUCTIVE",
@@ -171,6 +175,7 @@ RISK_CLASS = {
     # Calls any method on an operator -- destroy() included. It was classed
     # additive, so a WRITE_ADDITIVE ceiling would have admitted a delete.
     "exec_node_method":      "DESTRUCTIVE",
+    "dismiss_dialog":        "DESTRUCTIVE",
 }
 
 #: Least to most dangerous.
@@ -217,6 +222,8 @@ def effective_class(tool_name, args=None):
     if tool_name == "annotate" and str(a.get("action", "")).lower() == "delete":
         return "DESTRUCTIVE"
     if tool_name == "save_tox" and a.get("overwrite"):
+        return "DESTRUCTIVE"
+    if tool_name == "edit_custom_parameters" and str(a.get("action", "")).lower() in ("remove", "remove_page"):
         return "DESTRUCTIVE"
     return risk_class(tool_name)
 

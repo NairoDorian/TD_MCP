@@ -111,11 +111,14 @@ class TDClient:
         # Bridge version handshake, resolved once per client and then reused.
         # None = not yet determined (retried on the next call).
         self._bridge_check = None
+        self._anchor_pr = None
 
     def _anchor(self, tool, args):
         try:
-            from td_mcp.rag.retriever import build_retriever
-            from td_mcp.rag.strategies import ParallelRetriever
+            if self._anchor_pr is None:
+                from td_mcp.rag.retriever import build_retriever
+                from td_mcp.rag.strategies import ParallelRetriever
+                self._anchor_pr = ParallelRetriever(build_retriever())
         except Exception:  # noqa: BLE001
             return []
         q = ""
@@ -127,10 +130,9 @@ class TDClient:
             q = args.get("code", "")
         if not q.strip():
             return []
-        pr = ParallelRetriever(build_retriever())
         return [{"title": c.get("title"), "source": c.get("source"),
-                  "text": c.get("text", "")[:280]}
-                 for c, _ in pr.search(q, k=2)]
+                 "text": c.get("text", "")[:280]}
+                for c, _ in self._anchor_pr.search(q, k=2)]
 
     def _call(self, tool, args=None):
         payload = json.dumps({"tool": tool, "args": args or {}}).encode("utf-8")
@@ -189,12 +191,29 @@ class TDClient:
                 result.setdefault("warning", warning)
 
     @staticmethod
+    def _classify_transport_error(err):
+        low = (err or "").lower()
+        if "http 401" in low or "http 403" in low or "unauthorized" in low:
+            return "auth_failed"
+        if "remotedisconnected" in low or "connection reset" in low or "broken pipe" in low:
+            return "bridge_restarting"
+        if "timed out" in low or "timeout" in low:
+            return "paused_or_stalled"
+        if ("connection refused" in low or "winerror 10061" in low
+                or "econnrefused" in low or "failed to connect" in low):
+            return "not_running"
+        return "unreachable"
+
+    @staticmethod
     def _fail(tool, err):
+        code = TDClient._classify_transport_error(err)
         try:
             from td_mcp.tools.recovery import attach_to_error
-            return attach_to_error(err, tool=tool)
+            out = attach_to_error(err, tool=tool)
+            out["error_code"] = code
+            return out
         except Exception:  # noqa: BLE001
-            return {"ok": False, "error": err}
+            return {"ok": False, "error_code": code, "error": err}
 
     # All bridge tools as methods
     def create_node(self, path, op_type, name=None):
@@ -284,9 +303,12 @@ class TDClient:
         return self._call("read_dat", {"path": path, "rows": rows,
                                        "format": format})
 
-    def set_dat_text(self, path, text, expected_sha256=None):
+    def set_dat_text(self, path, text="", expected_sha256=None, mode="replace",
+                     find=None, replace=None):
         return self._call("set_dat_text", {"path": path, "text": text,
-                                           "expected_sha256": expected_sha256})
+                                           "expected_sha256": expected_sha256,
+                                           "mode": mode, "find": find,
+                                           "replace": replace})
 
     def scan_network(self, path, depth=3):
         return self._call("scan_network", {"path": path, "depth": depth})
@@ -453,6 +475,31 @@ class TDClient:
         return self._call("annotate", {"action": action, "path": path, "mode": mode,
                                        "title": title, "body": body, "around": around,
                                        "rect": rect, "color": color, "name": name})
+
+    def edit_custom_parameters(self, path, action="list", page=None, name=None,
+                               style="Float", label=None, default=None, val=None,
+                               min=None, max=None, menu_names=None, menu_labels=None):
+        return self._call("edit_custom_parameters", {
+            "path": path, "action": action, "page": page, "name": name,
+            "style": style, "label": label, "default": default, "val": val,
+            "min": min, "max": max, "menu_names": menu_names, "menu_labels": menu_labels,
+        })
+
+    def search_network(self, path="/project1", pattern="", scope="all",
+                       depth=4, ignore_case=True, max_hits=100):
+        return self._call("search_network", {
+            "path": path, "pattern": pattern, "scope": scope,
+            "depth": depth, "ignore_case": ignore_case, "max_hits": max_hits,
+        })
+
+    def reinit_extensions(self, path):
+        return self._call("reinit_extensions", {"path": path})
+
+    def list_dialogs(self):
+        return self._call("list_dialogs", {})
+
+    def dismiss_dialog(self, hwnd=None, title=None, action="close"):
+        return self._call("dismiss_dialog", {"hwnd": hwnd, "title": title, "action": action})
 
 
 def _attach_png(result, description):
@@ -701,11 +748,14 @@ _TOOL_META = [
      "format='rows' returns the rows verbatim.",
      {"path": _PATH, "rows": _I,
       "format": _S}),
-    ("set_dat_text", "Replace a DAT's text (Python, GLSL, a table as tab/newline text). Pass "
+    ("set_dat_text", "Replace, append, or patch a DAT's text (Python, GLSL, a table as tab/newline text). "
+     "WARNING: editing a file-synced DAT writes to disk and re-runs attached scripts. Pass "
      "the sha256 from the previous write as expected_sha256 to refuse clobbering a "
-     "concurrent edit. Python that calls run() from a thread comes back with a "
-     "THREADING WARNING.",
-     {"path": _PATH, "text": _S, "expected_sha256": _S}),
+     "concurrent edit; returns shader_errors if a sibling GLSL operator fails to compile. "
+     "Python that calls run() from a thread comes back with a THREADING WARNING.",
+     {"path": _PATH, "text": _S, "expected_sha256": _S,
+      "mode": {"type": "string", "enum": ["replace", "append", "patch"]},
+      "find": _S, "replace": _S}),
     ("scan_network", "Topology of a COMP down to `depth`: operators, types, wiring.",
      {"path": _PATH, "depth": _I}),
     ("build_and_verify", "Create -> set -> all four error surfaces -> viewport verdict "
@@ -842,6 +892,31 @@ _TOOL_META = [
      "refused unless overwrite=true (the open project's file never). Without `file_path` a free "
      "name in the temp folder is used.",
      {"path": _PATH, "file_path": _S, "overwrite": _B}),
+    ("edit_custom_parameters", "List, add, update, or remove custom parameters and pages on a COMP. "
+     "Parameter names must match ^[A-Z][a-z0-9]*$ and defaults must be primitive values. "
+     "action='remove' and 'remove_page' are DESTRUCTIVE.",
+     {"path": _PATH,
+      "action": {"type": "string", "enum": ["list", "add", "update", "remove", "remove_page"]},
+      "page": _S, "name": _S, "style": _S, "label": _S,
+      "default": {"type": ["number", "string", "boolean"]},
+      "val": {"type": ["number", "string", "boolean"]},
+      "min": _N, "max": _N,
+      "menu_names": {"type": "array", "items": {"type": "string"}},
+      "menu_labels": {"type": "array", "items": {"type": "string"}}}),
+    ("search_network", "Zero-cook regex search across operator names, comments, parameters, DAT text, "
+     "and tags under `path`.",
+     {"path": _PATH, "pattern": _S,
+      "scope": {"type": "string", "enum": ["all", "name", "comment", "par", "dat", "tags"]},
+      "depth": _I, "ignore_case": _B, "max_hits": _I}),
+    ("reinit_extensions", "Reinitialize Python extensions on a COMP via initializeExtensions() and "
+     "report any scriptErrors(). Requires TD_MCP_ALLOW_EXEC=1.",
+     {"path": _PATH}),
+    ("list_dialogs", "List non-main, non-viewer dialog windows owned by the TouchDesigner process "
+     "(runs on the HTTP thread even when a modal dialog blocks the main thread).", {}),
+    ("dismiss_dialog", "Post close, ok, or cancel to a modal dialog owned by the TouchDesigner process "
+     "(runs on the HTTP thread; refuses main windows and floating viewers).",
+     {"hwnd": _I, "title": _S,
+      "action": {"type": "string", "enum": ["close", "ok", "cancel"]}}),
 ]
 
 #: Arguments a call cannot do without. Advertised as JSON-Schema `required`,
@@ -866,6 +941,9 @@ _REQUIRED = {
     "timeline": ["action"], "export_recipe": ["path"], "import_recipe": ["recipe"],
     "build_network": ["spec"], "open_viewer": ["path"], "show_in_editor": ["path"],
     "save_tox": ["path"], "annotate": ["action"],
+    "edit_custom_parameters": ["path", "action"],
+    "search_network": ["pattern"],
+    "reinit_extensions": ["path"],
 }
 
 
@@ -896,12 +974,51 @@ TOOL_REGISTRY.update({name: _with_policy(name, _CLIENT_SIDE.get(name) or _forwar
                       for name, *_ in _TOOL_META})
 
 
+def _tool_title(name):
+    """Human-readable MCP tool title derived from a snake_case tool name."""
+    acronyms = {"td": "TD", "op": "OP", "dat": "DAT", "top": "TOP",
+                "chop": "CHOP", "sop": "SOP", "pop": "POP", "comp": "COMP",
+                "tox": "TOX", "ui": "UI"}
+    return " ".join(acronyms.get(p, p.capitalize()) for p in name.split("_") if p)
+
+
+_LIVE_CORE_TOOLS = {
+    "project_info", "list_nodes", "get_node", "create_node", "delete_node",
+    "set_parameters", "get_parameters", "get_parameter_info", "describe_op_type",
+    "get_errors", "clear_script_errors", "capture_viewport", "connect_nodes",
+    "disconnect_nodes", "get_connections", "set_dat_text", "read_dat",
+    "execute_python", "search_network", "find_nodes", "health", "list_dialogs",
+}
+_LIVE_BUILD_TOOLS = _LIVE_CORE_TOOLS | {
+    "pulse_parameter", "bind_parameter_expression", "observe", "batch",
+    "build_network", "build_and_verify", "auto_layout", "scan_network",
+    "map_network", "rename_node", "copy_node", "set_node_color",
+    "set_node_comment", "set_node_position", "set_flags", "annotate",
+    "edit_custom_parameters", "reinit_extensions", "dismiss_dialog",
+    "read_chop", "diff_chop", "read_pop", "read_top", "get_non_default_params",
+    "validate_network", "get_performance", "export_recipe", "import_recipe",
+    "snapshot_network", "restore_network", "save_tox",
+}
+
+
+def _live_tool_profile_allowed(name):
+    prof = (os.environ.get("TD_MCP_TOOL_PROFILE") or "full").strip().lower()
+    if prof == "core":
+        return name in _LIVE_CORE_TOOLS
+    if prof == "build":
+        return name in _LIVE_BUILD_TOOLS
+    return True
+
+
 def _http_tool_meta():
     from td_mcp.tools.risk import tool_annotations
     out = []
     for name, desc, props in _TOOL_META:
+        if not _live_tool_profile_allowed(name):
+            continue
         out.append({
             "name": name,
+            "title": _tool_title(name),
             "description": desc,
             "inputSchema": _input_schema(name, props),
             "annotations": tool_annotations(name),
@@ -917,10 +1034,11 @@ async def _live_list_tools(ctx, params):
     from td_mcp.tools.risk import tool_annotations
     return types.ListToolsResult(
         tools=[
-            types.Tool(name=name, description=desc,
+            types.Tool(name=name, title=_tool_title(name), description=desc,
                        inputSchema=_input_schema(name, props),
                        annotations=tool_annotations(name))
             for name, desc, props in _TOOL_META
+            if _live_tool_profile_allowed(name)
         ],
         ttl_ms=60000,
         cache_scope="private",
@@ -1012,21 +1130,53 @@ async def _live_get_prompt(ctx, params):
 
 
 async def _live_list_resources(ctx, params):
-    return types.ListResourcesResult(resources=[], ttl_ms=60000, cache_scope="private")
+    resources = [
+        types.Resource(
+            "td://project/",
+            name="Active TouchDesigner project",
+            description="Project file, TouchDesigner build, FPS, and bridge version.",
+            mimeType="application/json",
+        ),
+        types.Resource(
+            "td://errors/project1",
+            name="/project1 errors",
+            description="Current cook errors, warnings, script tracebacks, and GLSL errors under /project1.",
+            mimeType="application/json",
+        ),
+        types.Resource(
+            "td://node/project1",
+            name="/project1 node summary",
+            description="Summary of the /project1 root component.",
+            mimeType="application/json",
+        ),
+    ]
+    return types.ListResourcesResult(resources=resources, ttl_ms=60000, cache_scope="private")
 
 
 async def _live_read_resource(ctx, params):
-    return types.ReadResourceResult(contents=[])
+    uri = str(params.uri)
+    res = _get_client().get_resource(uri)
+    text = json.dumps(_json_safe(res), indent=2, default=_json_safe)
+    return types.ReadResourceResult(
+        contents=[types.TextResourceContents(uri=uri, text=text, mimeType="application/json")]
+    )
 
 
 # ---------------------------------------------------------------------------
 # MCP stdio server (for Claude Desktop / Cursor)
 # ---------------------------------------------------------------------------
-def _run_stdio_server(auth_token=None, anchor=False):
+def _run_stdio_server(host=DEFAULT_HOST, port=DEFAULT_PORT, auth_token=None, anchor=False):
     """Build the MCP Server for stdio mode (Claude Desktop / Cursor)."""
     if not MCP_AVAILABLE:
         print("mcp package not installed. pip install mcp", file=sys.stderr)
         sys.exit(1)
+
+    global _client
+    if (host != DEFAULT_HOST or port != DEFAULT_PORT
+            or auth_token is not None or anchor):
+        _client = TDClient(host=host, port=port, auth_token=auth_token, anchor=anchor)
+    else:
+        _get_client()
 
     app = Server(
         name="td-mcp-live",
@@ -1039,12 +1189,11 @@ def _run_stdio_server(auth_token=None, anchor=False):
         on_list_prompts=_live_list_prompts,
         on_get_prompt=_live_get_prompt,
     )
-    _get_client()
     return app
 
 def create_server(host=DEFAULT_HOST, port=DEFAULT_PORT, auth_token=None, anchor=False):
     """Create the MCP Server for stdio mode (backward compat with tests)."""
-    return _run_stdio_server(auth_token=auth_token, anchor=anchor)
+    return _run_stdio_server(host=host, port=port, auth_token=auth_token, anchor=anchor)
 
 
 # Legacy exports for backward compat
