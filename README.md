@@ -10,7 +10,7 @@ best ideas of the public TD‑MCP ecosystem into one cohesive package:
 
 - **Offline doc / RAG server** — version‑aware retrieval over a merged MIT corpus **plus the complete official documentation** (no TouchDesigner required, no network, no API keys). Several lexical + semantic backends run **in parallel** and fuse via Reciprocal Rank Fusion, with an optional CrossEncoder reranker and optional external RAG fusion.
 - **Eval harness** — recall@k / MRR / nDCG over a labelled query set, so retrieval quality is provable and regressions are caught. **k=5 recall 1.000** with the TD 2025.33550 wiki KB (`12,211` chunks; **1.000** no-wiki CI mode), zero version‑gating violations, **2.74 s** full eval (19x faster).
-- **Live bridge + MCP server** — control a running TouchDesigner session (create / wire / inspect / verify) over **Streamable HTTP + SSE**, WebSocket, or stdio. Exposes **62 live tools** (61 bridge handlers + `get_non_default_params`; filterable via `TD_MCP_TOOL_PROFILE=core|build|full`); every mutation is wrapped in `ui.undo` so one Ctrl+Z reverts a whole agent batch.
+- **Live bridge + MCP server** — control a running TouchDesigner session (create / wire / inspect / verify) over **Streamable HTTP + SSE**, WebSocket, or stdio. Exposes **69 live tools** (68 bridge handlers + `get_non_default_params`; filterable via `TD_MCP_TOOL_PROFILE=core|build|full`); every mutation is wrapped in `ui.undo` so one Ctrl+Z reverts a whole agent batch.
 - **All four of TouchDesigner's error surfaces** — cook errors, warnings, **script tracebacks** and **GLSL compile errors** (which appear on none of the API's error accessors). Most tooling reads one of the four and calls a visibly broken network clean. See **[docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md)**.
 - **Natively embedded chat UI** and a **zero‑dependency autonomous agent** that run *inside* TouchDesigner Text DATs.
 
@@ -26,7 +26,7 @@ Full docs live in **[`docs/`](docs/README.md)**.
 |---|---|
 | **[What goes into TouchDesigner](docs/TOUCHDESIGNER_COMPONENT.md)** | The `/td_mcp` component, drag-and-drop `.tox`, and how the other 30 projects do it |
 | **[Install](docs/INSTALL.md)** | Both halves, the lifecycle, environment variables |
-| **[Tools](docs/TOOLS.md)** | All 128 tools with risk classes |
+| **[Tools](docs/TOOLS.md)** | All 135 tools with risk classes |
 | **[Saved projects](docs/PROJECT_FILES.md)** | Reading `.toe`/`.tox` files with TouchDesigner closed, and the measured format |
 | **[Diagnostics](docs/DIAGNOSTICS.md)** | The four error surfaces — read this one |
 | **[Agent guide](docs/AGENT_GUIDE.md)** | How to sequence the tools |
@@ -65,7 +65,7 @@ Full docs live in **[`docs/`](docs/README.md)**.
 | Module | `td_mcp/server_offline.py` | `td_mcp/server_live.py` + `bridge/td_mcp_bridge.py` |
 | Needs TouchDesigner? | **No** | **Yes** (running instance) |
 | Role | Doc/RAG answers, network *generation* (YAML, not live nodes), validation, scoring, self‑heal | Create / delete / wire / inspect a live TD document over HTTP / stdio |
-| Tools | 66 (`td_*`) | 62 (`create_node`, `set_parameters`, …) |
+| Tools | 66 (`td_*`) | 69 (`create_node`, `set_parameters`, …) |
 
 The offline side owns the *intelligence*: `generators` → `validation` → `scoring` → `heal`
 produce a diffable network description (**TDN** YAML) that the live bridge materialises inside

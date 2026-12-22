@@ -1323,20 +1323,37 @@ class _Undo:
         self.blocks = 0
         self.names: List[str] = []
         self.globalState = True
+        self.undoStack: List[str] = []
+        self.redoStack: List[str] = []
 
     def startBlock(self, name, enable=True):
         self.depth += 1
         self.blocks += 1
         self.names.append(str(name))
+        if enable:
+            self.undoStack.append(str(name))
+            self.redoStack.clear()
 
     def endBlock(self):
         if self.depth <= 0:
             raise RuntimeError("endBlock() without a matching startBlock()")
         self.depth -= 1
 
+    def undo(self):
+        if self.depth > 0:
+            raise RuntimeError("cannot call undo() inside an open undo block")
+        if self.undoStack:
+            self.redoStack.append(self.undoStack.pop())
+
+    def redo(self):
+        if self.depth > 0:
+            raise RuntimeError("cannot call redo() inside an open undo block")
+        if self.redoStack:
+            self.undoStack.append(self.redoStack.pop())
+
     @property
     def state(self):
-        return self.depth > 0
+        return self.globalState
 
 
 class _Pane:
@@ -1409,6 +1426,16 @@ class FakeProject:
         self.saveVersion = "2025.33070"
         self.saveBuild = "33070"
         self.paths = {}
+        self.saved_calls = []
+
+    def save(self, path=None, saveExternalToxs=False):
+        import os as _os
+        target = path or _os.path.join(self.folder, self.name)
+        self.saved_calls.append((target, bool(saveExternalToxs)))
+        with open(target, "wb") as fh:
+            fh.write(b"TOE-DOUBLE")
+        self.folder, self.name = _os.path.split(target)
+        return True
 
 
 class Pumper:

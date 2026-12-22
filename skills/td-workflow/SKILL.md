@@ -101,10 +101,14 @@ The **live** bridge acts inside a running TouchDesigner, one undo step per call.
 
 ## Skill map
 
+- `td-workflow` -- build loop and tool map (load first)
 - `td-building` -- field-verified API traps, Python and threading rules (always useful)
-- `td-top-family`, `td-chop-family`, `td-pop-family`, `td-sop-render` -- per family
+- `td-top-family`, `td-chop-family`, `td-pop-family`, `td-mat-family`, `td-sop-render` -- per family
+- `td-geometry-instancing` -- GPU instancing on `geometryCOMP`
+- `td-comp-architecture` -- reusable COMPs, extensions, external `.tox`, custom params
 - `td-dat-python` -- DATs, callbacks, extensions, custom parameters
 - `td-glsl` -- GLSL TOP / MAT / POP
 - `td-performance` -- cook model, budgets, profiling with `get_performance`
 - `td-network-layout` -- placement, colour, comments, final tidy
+- `td-review-network` -- auditing, `get_dependencies`, `read_textport`, `capture_grid`
 - `td-guide-user` -- helping a person through TouchDesigner: see, point, show

@@ -993,9 +993,10 @@ def _json_dumps(obj):
 
 
 def td_discover():
-    """Discover running TouchDesigner bridge instances on the local network of
-    known ports (twozero multi-instance). Returns reachable candidates."""
-    return _json_dumps(discover_mod.discover_instances())
+    """Discover running TouchDesigner bridge instances via live registry and
+    loopback HTTP probes across known ports."""
+    return _json_dumps(discover_mod.discover_instances(
+        probe=discover_mod.http_probe, timeout=0.35, include_registry=True))
 
 
 def td_memory_save(role, text, tags=None, trust_tier="personal", project=None):

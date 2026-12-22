@@ -292,6 +292,72 @@ async def live() -> None:
                 res_data = json.loads(res_txt)
                 check("live: td://project/ resource reads project metadata",
                       isinstance(res_data, dict) and res_data.get("ok") is not False, res_data)
+                # Wave 19 / v1.22.0 checks
+                tp_clear = _text(await s.call_tool("clear_textport", {}))
+                await s.call_tool("execute_python", {"code": "print('v122_textport_smoke'); result = True"})
+                tp_read = _text(await s.call_tool("read_textport", {"pattern": "v122_textport_smoke"}))
+                check("live: read_textport captures stdout and clear_textport clears it",
+                      tp_clear.get("ok") and tp_read.get("ok") and tp_read.get("count", 0) >= 1,
+                      {"clear": tp_clear, "read": tp_read})
+                u_st = _text(await s.call_tool("undo", {"action": "status"}))
+                check("live: undo status reads live undo/redo stacks",
+                      u_st.get("ok") and isinstance(u_st.get("undo_stack"), list), u_st)
+                dep = _text(await s.call_tool("get_dependencies", {
+                    "path": SCRATCH + "/noise1", "direction": "both", "scope": SCRATCH}))
+                check("live: get_dependencies reports downstream wire",
+                      dep.get("ok") and any(SCRATCH + "/level1" in d.get("path", "") for d in dep.get("downstream", [])),
+                      dep)
+                wi = _text(await s.call_tool("wire_insert", {
+                    "from_path": SCRATCH + "/noise1", "to_path": SCRATCH + "/level1",
+                    "op_type": "nullTOP", "name": "spliced_null"}))
+                check("live: wire_insert splices operator between connected siblings",
+                      wi.get("ok") and wi.get("path") == SCRATCH + "/spliced_null", wi)
+                grid = await s.call_tool("capture_grid", {
+                    "paths": [SCRATCH + "/noise1", SCRATCH + "/level1", SCRATCH + "/lfo1"],
+                    "tile_width": 200})
+                gmeta = _text(grid)
+                g_imgs = [b for b in grid.content if getattr(b, "type", None) == "image"]
+                check("live: capture_grid stitches multi-family operators into image block",
+                      gmeta.get("ok") and gmeta.get("count") == 3 and bool(g_imgs), gmeta)
+                strip = await s.call_tool("observe", {
+                    "path": SCRATCH + "/built/out1", "frames": 3, "strip": True})
+                stmeta = _text(strip)
+                s_imgs = [b for b in strip.content if getattr(b, "type", None) == "image"]
+                check("live: observe(strip=true) returns horizontal filmstrip PNG",
+                      stmeta.get("ok") and stmeta.get("strip") is True and bool(s_imgs), stmeta)
+                # Undo/redo round-trip on a harmless node creation
+                await s.call_tool("create_node", {"path": SCRATCH, "type": "nullTOP", "name": "undo_probe"})
+                u_do = _text(await s.call_tool("undo", {"action": "undo", "steps": 1}))
+                u_re = _text(await s.call_tool("undo", {"action": "redo", "steps": 1}))
+                check("live: undo/redo steps outside startBlock cleanly",
+                      u_do.get("ok") and u_do.get("performed") == 1
+                      and u_re.get("ok") and u_re.get("performed") == 1,
+                      {"undo": u_do, "redo": u_re})
+                # Save project to a temp .toe, then restore session pointer back to TEST-01
+                import tempfile as _tf
+                orig = _text(await s.call_tool("execute_python", {
+                    "code": "result = {'folder': project.folder, 'name': project.name}"}))
+                orig_info = orig.get("result") or {}
+                orig_folder = orig_info.get("folder")
+                orig_name = orig_info.get("name")
+                tmp_toe = str(Path(_tf.gettempdir()) / "td_mcp_v122_smoke.toe")
+                sp_res = _text(await s.call_tool("save_project", {"path": tmp_toe, "overwrite": True}))
+                sp_ok = bool(sp_res.get("ok")) and Path(tmp_toe).exists()
+                if orig_folder and orig_name:
+                    orig_full = str(Path(orig_folder) / orig_name)
+                    await s.call_tool("save_project", {"path": orig_full, "overwrite": True})
+                for cand in Path(_tf.gettempdir()).glob("td_mcp_v122_smoke*.toe"):
+                    try:
+                        cand.unlink()
+                    except OSError:
+                        pass
+                check("live: save_project writes a verified .toe file", sp_ok, sp_res)
+                from td_mcp import discover as _disc
+                found_inst = _disc.discover_instances(
+                    hosts=["127.0.0.1"], ports=[td_live.PORT],
+                    probe=_disc.http_probe, include_registry=True)
+                check("live: discover finds running bridge via registry + HTTP probe",
+                      any(i["port"] == td_live.PORT for i in found_inst), found_inst)
             finally:
                 done = _text(await s.call_tool("delete_node", {"path": SCRATCH}))
                 check("live: cleanup", done.get("ok"), done)

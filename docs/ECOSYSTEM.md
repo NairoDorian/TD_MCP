@@ -149,7 +149,7 @@ which buys JSON-RPC + Streamable HTTP + SSE + WebSocket + a chat UI from one
 implementation, and costs explicit threading discipline. The trade is discussed
 in [TOUCHDESIGNER_COMPONENT.md](TOUCHDESIGNER_COMPONENT.md#why-td-mcp-does-not-use-a-web-server-dat).
 
-**Depth over breadth.** 128 tools against tdmcp's 355 (trimmable via `TD_MCP_TOOL_PROFILE=core|build|full`). `td-mcp` prefers
+**Depth over breadth.** 135 tools against tdmcp's 355 (trimmable via `TD_MCP_TOOL_PROFILE=core|build|full`). `td-mcp` prefers
 risk-tiered tools that return recovery hints over a tool per operator.
 
 **Local-first.** No API keys, no network. Dense vectors and reranking are opt-in

@@ -254,7 +254,9 @@ being fixed.
    does not raise — errors land in `scriptErrors()`). Editing a shader DAT via
    `set_dat_text` also returns sibling GLSL `shader_errors`.
 7. If requests stall on a modal dialog, call `list_dialogs` / `dismiss_dialog`
-   (they run on the HTTP thread).
+   and `read_textport` (all run on the HTTP thread).
+8. Compare multiple stages visually with `capture_grid` and inspect temporal
+   behavior with `observe(strip=true)`.
 
 ---
 

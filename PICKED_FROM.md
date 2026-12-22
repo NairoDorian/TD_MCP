@@ -133,6 +133,17 @@ See `UPSTREAM_SYNC_2026-12-22.md`. All facts were re-probed on TouchDesigner 202
 
 Closed from the 2026-09-14 backlog: `list_dialogs` / `dismiss_dialog` (High).
 
+## Sweep additions — `TD_MCP` v1.22.0 (2026-12-22)
+
+| Reference repo | License | Idea adopted (clean-room) | Where it lives |
+|---|---|---|---|
+| **gri-i/tdmcp** | Studied (MIT-safe) | Buffered Textport tee (`read_textport`/`clear_textport`), multi-op contact sheet (`capture_grid`), wire splice (`wire_insert`), `undo`/`redo` tool | `bridge/td_mcp_bridge.py`, `td_mcp/server_live.py` |
+| **dylanroscover/Embody** v6.3.23 | Studied (MIT-safe) | Safe incremental `save_project` (with TD 2025.33550 session-rename note), live instance registry (`instances.json`) | `bridge/td_mcp_bridge.py`, `td_mcp/discover.py` |
+| **acronym-lol/acro-td-mcp** 2.0.1 | MIT | Instance registry discovery merged with loopback HTTP status probes | `td_mcp/discover.py`, `td_mcp/server_offline.py` |
+| **TouchDesigner/TDMCPSkills** 1.4.5 | Shared Use (ideas only) | Expanded skill map to 15 catalog-checked skills (original prose only: `td-mat-family`, `td-comp-architecture`, `td-geometry-instancing`, `td-review-network`) | `skills/td-*` |
+
+Closed from the 2026-09-14 backlog: `save_project` (Medium, synchronous safe save with incremental numbering).
+
 ## Sweep of 2026-11-28 — editing saved files, menus re-measured
 
 See `UPSTREAM_SYNC_2026-11-28.md`. Ideas only; every rule re-measured in

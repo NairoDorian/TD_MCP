@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [1.22.0] - 2026-12-22 — 7 new live tools, filmstrip observe, live discovery, multi-client config, 15 skills
+
+### Added
+- **7 new live tools** (69 live tools total: 68 bridge handlers + `get_non_default_params`; 135 tools across both servers):
+  - `read_textport` / `clear_textport`: `_TextportTee` ring buffer wrapping `sys.stdout`/`sys.stderr` (no double-wrap on reload, restores cleanly on `stop()`, runs on `_HTTP_THREAD_TOOLS` so Textport output stays readable even when the main thread is paused or stalled).
+  - `undo` (`status | undo | redo`): reads `ui.undo.undoStack`/`redoStack` and steps `ui.undo.undo()`/`redo()` outside `_undo_block` (`DESTRUCTIVE` for `undo`/`redo`).
+  - `get_dependencies`: zero-cook impact analysis tracing upstream/downstream wires, docking (`dock`/`docked`), and parameter/expression/bind references across a COMP scope.
+  - `save_project`: safe `.toe` save with incremental numbering (`Show.1.toe -> Show.2.toe`) and overwrite protection (`error_code: "exists"` unless `overwrite=true`, `DESTRUCTIVE`). Notes that `project.save()` switches the open session's `project.name`/`project.folder`.
+  - `capture_grid`: captures 1..9 operators (any family via `_MULTI_FRAME_TOOLS`) and stitches them into a labelled PNG contact sheet returned as an MCP image block (`cv2` + `numpy`).
+  - `wire_insert`: splices a new operator at the midpoint between two connected sibling operators (refuses non-connected and cross-COMP pairs; self-guarded).
+- **Filmstrip mode on `observe(strip=True)`**: stitches sampled frames horizontally with `f0..fN` labels into `observe_strip_<hex>.png` returned as an MCP image block.
+- **Live instance registry & real `td_discover`**: bridge writes/removes `~/.td_mcp/instances.json` (`$TD_MCP_HOME/instances.json`) atomically on `start()`/`stop()`; `td_mcp/discover.py` adds `read_registry()`, `http_probe()` (loopback `/api/status`), and `include_registry=True` wired into `td_discover()`.
+- **Multi-client `config_gen` upgrade**: fixed `generate_skill()` / `write_configs()` to pass `project_dir`, `auth_token`, and `tool_profile`; added `antigravity` (`mcp_config.json`), `opencode` (`opencode.json`), and `codex` (`generate_codex_toml()`).
+- **4 new catalog-checked skills** (15 skills total, 100% original prose verified by `tests/test_skills.py`): `td-mat-family`, `td-comp-architecture`, `td-geometry-instancing`, and `td-review-network`, plus updated `td-workflow`.
+- **New tests**: `tests/test_bridge_wave19.py` and expanded `tests/td_double.py` (`FakeUndo` stacks/undo/redo, `FakeProject.save`).
+
+### Verified Live (TouchDesigner 2025.33550)
+- `scripts/live_smoke.py`: **51/51 passed** (up from 42/42), including `read_textport`, `clear_textport`, `undo`, `get_dependencies`, `wire_insert`, `capture_grid`, `observe(strip=True)`, `save_project`, and `discover`.
+- `scripts/demo_build.py`: **9/9 OK** (`146 ms` build, `2.37%` of 16.667 ms frame, `0` errors).
+- `scripts/live_journal.py`: **9/9 passed**.
+- `scripts/live_toe_edit.py`: **18/18 passed**.
+
+---
+
 ## [1.21.0] - 2026-12-22 — TD 2025.33550 parity, 19x faster RAG, 5 new live tools, KB & generator overhaul
 
 ### Added

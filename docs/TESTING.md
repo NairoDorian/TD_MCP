@@ -8,7 +8,7 @@
 >
 > ```bash
 > python scripts/td_live.py launch    # TEST-01, known token (or `deploy` after editing bridge/)
-> python scripts/live_smoke.py        # 42 agent-path checks via an MCP stdio client
+> python scripts/live_smoke.py        # 51 agent-path checks via an MCP stdio client
 > ```
 >
 > Also live-verified on TouchDesigner 2025.33550: `demo_build.py` (9/9), `live_journal.py` (9/9), `live_toe_edit.py` (18/18), and 3 fixed generators (`feedback`, `3d_scene`, `glsl`).

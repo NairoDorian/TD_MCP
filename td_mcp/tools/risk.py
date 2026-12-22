@@ -126,6 +126,9 @@ RISK_CLASS = {
     "find_nodes":            "READ_ONLY",
     "search_network":        "READ_ONLY",
     "list_dialogs":          "READ_ONLY",
+    "read_textport":         "READ_ONLY",
+    "get_dependencies":      "READ_ONLY",
+    "capture_grid":          "READ_ONLY",
 
     # Live bridge tools — additive writers
     "create_node":           "WRITE_ADDITIVE",
@@ -155,6 +158,7 @@ RISK_CLASS = {
     "save_tox":              "WRITE_ADDITIVE",
     "annotate":              "WRITE_ADDITIVE",  # action=delete removes one annotation
     "edit_custom_parameters": "WRITE_ADDITIVE",  # action=remove|remove_page is DESTRUCTIVE
+    "wire_insert":           "WRITE_ADDITIVE",
     "timeline":              "WRITE_ADDITIVE",
 
     # Live bridge tools — mutating but idempotent
@@ -162,6 +166,9 @@ RISK_CLASS = {
     # is a no-op, so it is a checkpoint-class write rather than an additive one.
     "clear_script_errors":   "WRITE_CHECKPOINT",
     "reinit_extensions":     "WRITE_CHECKPOINT",
+    "clear_textport":        "WRITE_CHECKPOINT",
+    "undo":                  "WRITE_CHECKPOINT",  # action=undo|redo is DESTRUCTIVE
+    "save_project":          "WRITE_CHECKPOINT",  # overwrite=true is DESTRUCTIVE
 
     # Live bridge tools — destructive
     "delete_node":           "DESTRUCTIVE",
@@ -224,6 +231,10 @@ def effective_class(tool_name, args=None):
     if tool_name == "save_tox" and a.get("overwrite"):
         return "DESTRUCTIVE"
     if tool_name == "edit_custom_parameters" and str(a.get("action", "")).lower() in ("remove", "remove_page"):
+        return "DESTRUCTIVE"
+    if tool_name == "undo" and str(a.get("action", "")).lower() in ("undo", "redo"):
+        return "DESTRUCTIVE"
+    if tool_name == "save_project" and a.get("overwrite"):
         return "DESTRUCTIVE"
     return risk_class(tool_name)
 

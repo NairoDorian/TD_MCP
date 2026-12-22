@@ -898,6 +898,112 @@ TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
+            "name": "read_textport",
+            "description": "Read recent buffered stdout/stderr lines from TouchDesigner's Textport (HTTP-thread safe).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tail": {"type": "integer"},
+                    "stream": {"type": "string", "enum": ["all", "stdout", "stderr"]},
+                    "pattern": {"type": "string"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "clear_textport",
+            "description": "Clear the bridge's buffered Textport ring buffer (HTTP-thread safe).",
+            "parameters": {"type": "object", "properties": {}, "required": []}
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "undo",
+            "description": "Inspect or step TouchDesigner's global undo/redo stack (status | undo | redo).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["status", "undo", "redo"]},
+                    "steps": {"type": "integer"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_dependencies",
+            "description": "Zero-cook impact analysis: upstream/downstream wires, docking, and parameter/expression/bind references.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "direction": {"type": "string", "enum": ["upstream", "downstream", "both"]},
+                    "depth": {"type": "integer"},
+                    "scope": {"type": "string"}
+                },
+                "required": ["path"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_project",
+            "description": "Save the active TouchDesigner project safely (.toe) with optional incremental numbering.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "incremental": {"type": "boolean"},
+                    "overwrite": {"type": "boolean"}
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "capture_grid",
+            "description": "Capture 1..9 operators and stitch them into a single labelled PNG contact sheet.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "paths": {"type": "array", "items": {"type": "string"}},
+                    "cols": {"type": "integer"},
+                    "tile_width": {"type": "integer"}
+                },
+                "required": ["paths"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "wire_insert",
+            "description": "Create an operator at the midpoint between two connected siblings and splice it into their wire.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "from_path": {"type": "string"},
+                    "to_path": {"type": "string"},
+                    "op_type": {"type": "string"},
+                    "name": {"type": "string"},
+                    "to_input": {"type": "integer"}
+                },
+                "required": ["from_path", "to_path", "op_type"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "pulse_parameter",
             "description": "Pulse a pulse-type parameter (reset, reload, start).",
             "parameters": {
@@ -948,7 +1054,8 @@ TOOLS_SCHEMA = [
                 "type": "object",
                 "properties": {
                     "path": {"type": "string", "description": "Path to the node/viewer"},
-                    "frames": {"type": "integer", "description": "Frames to sample (default 3, max 12)"}
+                    "frames": {"type": "integer", "description": "Frames to sample (default 3, max 12)"},
+                    "strip": {"type": "boolean", "description": "If true, stitch sampled frames into a horizontal filmstrip PNG"}
                 },
                 "required": ["path"]
             }

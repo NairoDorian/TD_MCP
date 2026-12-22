@@ -279,9 +279,11 @@ class TDClient:
     def batch(self, ops):
         return self._call("batch", {"ops": ops})
 
-    def observe(self, path, frames=3, detail="normal"):
-        return self._call("observe", {"path": path, "frames": frames,
-                                      "detailLevel": detail})
+    def observe(self, path, frames=3, detail="normal", strip=False):
+        args = {"path": path, "frames": frames, "detailLevel": detail}
+        if strip:
+            args["strip"] = True
+        return _attach_png(self._call("observe", args), "TouchDesigner observe capture")
 
     def read_chop(self, path, channel=None, samples=10, format="stats"):
         return self._call("read_chop", {"path": path, "channel": channel,
@@ -501,6 +503,37 @@ class TDClient:
     def dismiss_dialog(self, hwnd=None, title=None, action="close"):
         return self._call("dismiss_dialog", {"hwnd": hwnd, "title": title, "action": action})
 
+    def read_textport(self, tail=100, stream="all", pattern=None):
+        return self._call("read_textport", {"tail": tail, "stream": stream, "pattern": pattern})
+
+    def clear_textport(self):
+        return self._call("clear_textport", {})
+
+    def undo(self, action="status", steps=1):
+        return self._call("undo", {"action": action, "steps": steps})
+
+    def get_dependencies(self, path, direction="both", depth=3, scope="/project1"):
+        return self._call("get_dependencies", {
+            "path": path, "direction": direction, "depth": depth, "scope": scope,
+        })
+
+    def save_project(self, path=None, incremental=False, overwrite=False):
+        return self._call("save_project", {
+            "path": path, "incremental": bool(incremental), "overwrite": bool(overwrite),
+        })
+
+    def capture_grid(self, paths, cols=None, tile_width=320):
+        return _attach_png(
+            self._call("capture_grid", {"paths": paths, "cols": cols, "tile_width": tile_width}),
+            "TouchDesigner capture grid",
+        )
+
+    def wire_insert(self, from_path, to_path, op_type, name=None, to_input=0):
+        return self._call("wire_insert", {
+            "from_path": from_path, "to_path": to_path,
+            "op_type": op_type, "name": name, "to_input": to_input,
+        })
+
 
 def _attach_png(result, description):
     """Image-block feedback (mintiasaikoh): when the bridge returns a PNG file,
@@ -562,6 +595,12 @@ _CLIENT_SIDE = {
     "capture_viewport": _wrap_tool(lambda c, a: c.capture_viewport(
         a.get("path"), a.get("detail") or a.get("detailLevel", "normal"),
         width=a.get("width"))),
+    "observe": _wrap_tool(lambda c, a: c.observe(
+        a.get("path"), a.get("frames", 3),
+        a.get("detail") or a.get("detailLevel", "normal"),
+        strip=bool(a.get("strip", False)))),
+    "capture_grid": _wrap_tool(lambda c, a: c.capture_grid(
+        a.get("paths"), cols=a.get("cols"), tile_width=a.get("tile_width", 320))),
     # `type` for consistency with create_node (and with the bridge's own
     # handler); `op_type` still accepted for clients written against the old
     # schema. A test pins that the schema and this lambda name the same keys.
@@ -721,12 +760,12 @@ _TOOL_META = [
      "'args': {...}}, ...]. Each call is guarded exactly as a direct call. Not for "
      "capturing a non-TOP: that needs frames, so call capture_viewport directly.",
      {"ops": _A}),
-    ("observe", "Capture a still AND judge whether the render is moving. "
-     "A network that renders a correct single frame and never changes is "
+    ("observe", "Capture a still (or a labelled horizontal filmstrip with strip=true) AND judge "
+     "whether the render is moving. A network that renders a correct single frame and never changes is "
      "structurally valid, visually plausible and broken; no single-frame "
-     "verdict can see it. Returns is_static (None when undecidable).",
+     "verdict can see it. Returns is_static (None when undecidable) and an MCP image block.",
      {"path": _PATH, "frames": _I,
-      "detail": _DETAIL}),
+      "detail": _DETAIL, "strip": _B}),
     ("read_chop", "Read a CHOP. format='stats' (default) reduces each channel to "
      "count/min/max/mean/std -- what the chain did to the data, in four numbers. "
      "format='values' returns raw samples.",
@@ -917,6 +956,33 @@ _TOOL_META = [
      "(runs on the HTTP thread; refuses main windows and floating viewers).",
      {"hwnd": _I, "title": _S,
       "action": {"type": "string", "enum": ["close", "ok", "cancel"]}}),
+    ("read_textport", "Read recent buffered stdout/stderr lines from TouchDesigner's Textport "
+     "(runs on the HTTP thread, safe even when the timeline is paused or stalled).",
+     {"tail": _I,
+      "stream": {"type": "string", "enum": ["all", "stdout", "stderr"]},
+      "pattern": _S}),
+    ("clear_textport", "Clear the bridge's buffered Textport ring buffer (runs on the HTTP thread).", {}),
+    ("undo", "Inspect or step TouchDesigner's global undo/redo stack (status | undo | redo). "
+     "action='undo' and 'redo' are DESTRUCTIVE.",
+     {"action": {"type": "string", "enum": ["status", "undo", "redo"]},
+      "steps": _I}),
+    ("get_dependencies", "Zero-cook impact analysis: upstream/downstream wires, docking, and "
+     "parameter/expression/bind references across `scope`.",
+     {"path": _PATH,
+      "direction": {"type": "string", "enum": ["upstream", "downstream", "both"]},
+      "depth": _I, "scope": _PATH}),
+    ("save_project", "Save the active TouchDesigner project safely (.toe). incremental=true writes "
+     "the next unused numbered file; overwriting an existing non-current file requires overwrite=true "
+     "(DESTRUCTIVE). Note: project.save() switches the open session's project.name/folder.",
+     {"path": _S, "incremental": _B, "overwrite": _B}),
+    ("capture_grid", "Capture 1..9 operators (any family) and stitch them into a single labelled "
+     "PNG contact sheet returned as an MCP image block.",
+     {"paths": {"type": "array", "items": {"type": "string"}},
+      "cols": _I, "tile_width": _I}),
+    ("wire_insert", "Create a new operator at the midpoint between two connected siblings and splice "
+     "it directly into the wire from_path -> to_path[to_input].",
+     {"from_path": _PATH, "to_path": _PATH, "op_type": _S,
+      "name": _S, "to_input": _I}),
 ]
 
 #: Arguments a call cannot do without. Advertised as JSON-Schema `required`,
@@ -944,6 +1010,9 @@ _REQUIRED = {
     "edit_custom_parameters": ["path", "action"],
     "search_network": ["pattern"],
     "reinit_extensions": ["path"],
+    "get_dependencies": ["path"],
+    "capture_grid": ["paths"],
+    "wire_insert": ["from_path", "to_path", "op_type"],
 }
 
 
@@ -988,6 +1057,7 @@ _LIVE_CORE_TOOLS = {
     "get_errors", "clear_script_errors", "capture_viewport", "connect_nodes",
     "disconnect_nodes", "get_connections", "set_dat_text", "read_dat",
     "execute_python", "search_network", "find_nodes", "health", "list_dialogs",
+    "read_textport", "get_dependencies", "undo",
 }
 _LIVE_BUILD_TOOLS = _LIVE_CORE_TOOLS | {
     "pulse_parameter", "bind_parameter_expression", "observe", "batch",
@@ -995,6 +1065,7 @@ _LIVE_BUILD_TOOLS = _LIVE_CORE_TOOLS | {
     "map_network", "rename_node", "copy_node", "set_node_color",
     "set_node_comment", "set_node_position", "set_flags", "annotate",
     "edit_custom_parameters", "reinit_extensions", "dismiss_dialog",
+    "clear_textport", "save_project", "capture_grid", "wire_insert",
     "read_chop", "diff_chop", "read_pop", "read_top", "get_non_default_params",
     "validate_network", "get_performance", "export_recipe", "import_recipe",
     "snapshot_network", "restore_network", "save_tox",

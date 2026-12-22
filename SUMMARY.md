@@ -30,7 +30,7 @@ td-mcp is built around **two cooperating servers that share one authoring brain*
 | Module | `td_mcp/server_offline.py` | `td_mcp/server_live.py` + `bridge/td_mcp_bridge.py` |
 | Needs TouchDesigner? | **No** | **Yes** (running instance) |
 | Role | Doc/RAG answers, network *generation* (YAML, not live nodes), validation, scoring, self-heal | Create / delete / wire / inspect a live TD document over HTTP / stdio |
-| Tools | 66 (`td_*`) | 62 (`create_node`, `set_parameters`, …) |
+| Tools | 66 (`td_*`) | 69 (`create_node`, `set_parameters`, …) |
 
 The offline side owns the *intelligence*: `generators` -> `validation` ->
 `scoring` -> `heal` produce a diffable network description (**TDN** YAML) that the
@@ -102,17 +102,25 @@ td-mcp/
 │   │   └── SKILL.md
 │   ├── td-chop-family
 │   │   └── SKILL.md
+│   ├── td-comp-architecture
+│   │   └── SKILL.md
 │   ├── td-dat-python
+│   │   └── SKILL.md
+│   ├── td-geometry-instancing
 │   │   └── SKILL.md
 │   ├── td-glsl
 │   │   └── SKILL.md
 │   ├── td-guide-user
+│   │   └── SKILL.md
+│   ├── td-mat-family
 │   │   └── SKILL.md
 │   ├── td-network-layout
 │   │   └── SKILL.md
 │   ├── td-performance
 │   │   └── SKILL.md
 │   ├── td-pop-family
+│   │   └── SKILL.md
+│   ├── td-review-network
 │   │   └── SKILL.md
 │   ├── td-sop-render
 │   │   └── SKILL.md
@@ -232,6 +240,7 @@ td-mcp/
 │   ├── test_bridge_wave16.py
 │   ├── test_bridge_wave17.py
 │   ├── test_bridge_wave18.py
+│   ├── test_bridge_wave19.py
 │   ├── test_bundle.py
 │   ├── test_codeguard.py
 │   ├── test_compat.py
@@ -350,7 +359,7 @@ td-mcp/
 - **`docs/SECURITY.md`** — Security model — The bridge opens a port inside your TouchDesigner session and lets a language
 - **`docs/TDN_FORMAT.md`** — TDN — TouchDesigner Network format — Version **2.1**. A diffable YAML serialisation of a TouchDesigner network, so a
 - **`docs/TESTING.md`** — Testing — **1,180+ tests** (see CI output / `CHANGELOG.md` for exact release count). On Windows, if `.pytest_cache` or `%TEMP%\pytest-of-<user>` hits ACL restrictions, pass `-o cache_dir=<tmp> --basetemp=<tmp>`. `uv run pytest` runs on a fresh clone after `uv run python -m td_mcp.kb.build_kb`.
-- **`docs/TOOLS.md`** — Tool reference — **128 tools across two servers.** They are deliberately split, because they
+- **`docs/TOOLS.md`** — Tool reference — **135 tools across two servers.** They are deliberately split, because they
 - **`docs/TOUCHDESIGNER_COMPONENT.md`** — What goes *into* TouchDesigner — The MCP server runs *outside* TouchDesigner, as a normal Python process your AI
 - **`docs/TROUBLESHOOTING.md`** — Troubleshooting — Ordered by how often each one bites. Every symptom here has been seen.
 
@@ -377,12 +386,16 @@ td-mcp/
 
 - **`skills/td-building/SKILL.md`** — TouchDesigner building — AI assistant skill — You are helping someone build a TouchDesigner (TD) network. TD is node-graph
 - **`skills/td-chop-family/SKILL.md`** — CHOP networks — - Source -> shaping -> `nullCHOP` named for its role (`null_audio`, `null_ctrl`).
+- **`skills/td-comp-architecture/SKILL.md`** — COMP architecture — - `baseCOMP`: headless logic, reusable modules, and extension hosts (default choice for
 - **`skills/td-dat-python/SKILL.md`** — DATs and Python — - A new `textDAT` holds `language` = `text` (its declared default is `input`, which
+- **`skills/td-geometry-instancing/SKILL.md`** — Geometry instancing — - Create a `geometryCOMP` holding the prototype mesh inside it (remember a fresh
 - **`skills/td-glsl/SKILL.md`** — GLSL in TouchDesigner — - `glslTOP` creates `<name>_pixel`, `<name>_compute` and `<name>_info` DATs beside it.
 - **`skills/td-guide-user/SKILL.md`** — Guiding someone through TouchDesigner — The person sees TouchDesigner; you see it through tools. Close that gap before
+- **`skills/td-mat-family/SKILL.md`** — MAT family (materials) — - `pbrMAT`: lit physically-based shading (pair with `environmentlightCOMP` for reflections).
 - **`skills/td-network-layout/SKILL.md`** — Network layout — - Signal flows left to right: every wire goes forward (positive X). Parallel chains
 - **`skills/td-performance/SKILL.md`** — Performance — - TouchDesigner cooks on demand: an operator cooks when something downstream (a
 - **`skills/td-pop-family/SKILL.md`** — POP networks — - A POP is points (plus primitives) with attributes -- `P` position, `N`, `Color`,
+- **`skills/td-review-network/SKILL.md`** — Reviewing an existing network — 1. Start with `project_info` and `read_textport` to see the active build, FPS, bridge
 - **`skills/td-sop-render/SKILL.md`** — Geometry, materials, instancing, render — - `geometryCOMP` (with a SOP or POP inside, render flag on) + `cameraCOMP` +
 - **`skills/td-top-family/SKILL.md`** — TOP chains — - Generator -> processing -> `nullTOP` named for its role (`null_out`, `null_mask`).
 - **`skills/td-workflow/SKILL.md`** — TouchDesigner work through TD_MCP — Two servers, one loop. The **offline** server (`td_*` tools) answers from docs, a
@@ -393,8 +406,8 @@ td-mcp/
 - **`td_mcp/activity.py`** — Activity log + history recall (TDPilot technique, MIT-safe reimpl).
 - **`td_mcp/bundle.py`** — MCP Bundle (``.mcpb``) packaging.
 - **`td_mcp/compat.py`** — Version compatibility + connection-error cache (8beeeaaat).
-- **`td_mcp/config_gen.py`** — Per-client MCP config + skill generation (Embody / twozero).
-- **`td_mcp/discover.py`** — Multi-instance TD discovery (twozero_td_mcp).
+- **`td_mcp/config_gen.py`** — Per-client MCP config + skill generation (Embody / twozero / multi-client).
+- **`td_mcp/discover.py`** — Multi-instance TD discovery (twozero_td_mcp + live instance registry).
 - **`td_mcp/eval.py`** — Evaluation harness for td-mcp (TD_Builder_alpha style).
 - **`td_mcp/freshness.py`** — KB freshness banner (touchdesigner-wiki-rag freshness idea).
 - **`td_mcp/generators.py`** — Artist generators (tdmcp Layer 1 style) — opinionated network builders.
@@ -472,7 +485,7 @@ td-mcp/
 
 ### `td_mcp.egg-info/`
 
-- **`td_mcp.egg-info/PKG-INFO`** — Generated data artifact (33,802 bytes) — produced by the build/eval pipeline; not hand-edited.
+- **`td_mcp.egg-info/PKG-INFO`** — Generated data artifact (33,973 bytes) — produced by the build/eval pipeline; not hand-edited.
 
 ### `tests/`
 
@@ -493,6 +506,7 @@ td-mcp/
 - **`tests/test_bridge_wave16.py`** — Wave 16: the safety controls the documentation promised, enforced.
 - **`tests/test_bridge_wave17.py`** — Wave 17: live-audit fixes from studying PluginBuilder_V2 and Plugin_FFT.
 - **`tests/test_bridge_wave18.py`** — Wave 18 bridge tests: ALLOW_EXEC params bypass, capture_viewport, set_dat_text modes, edit_custom_parameters, search_network, reinit_extensions, and HTTP-thread dialog tools.
+- **`tests/test_bridge_wave19.py`** — Wave 19 tests: Textport tee, undo/redo, dependencies, save_project, capture_grid, wire_insert, observe(strip=True), instance registry, discover, and config_gen.
 - **`tests/test_bundle.py`** — Tests for td_mcp.bundle (.mcpb packaging).
 - **`tests/test_codeguard.py`** — Bridge hardening absorbed from the ecosystem's last-15-days commits.
 - **`tests/test_compat.py`** — Tests for td_mcp.compat (version compat + error cache).
@@ -566,7 +580,7 @@ td-mcp/
 - **`COMMIT.md`** — Before You Commit — A short, repeatable checklist to run **before every `git commit`** so the
 - **`CONTRIBUTING.md`** — Contributing — Thanks for wanting to improve **td-mcp**. This is a local-first TouchDesigner
 - **`HOW_TO_USE.md`** — 1. Prerequisites — Make sure you have:
-- **`IMPROVEMENT_PLAN.md`** — TD_MCP — Improvement Plan (Ultimate RAG/MCP Server for TouchDesigner) — Status: **v1.21.0 complete (2026-12-22)** · Author: NairoDorian/TD_MCP · Updated: 2026-12-22
+- **`IMPROVEMENT_PLAN.md`** — TD_MCP — Improvement Plan (Ultimate RAG/MCP Server for TouchDesigner) — Status: **v1.22.0 complete (2026-12-22)** · Author: NairoDorian/TD_MCP · Updated: 2026-12-22
 - **`MCP_2026_MIGRATION.md`** — MCP 2026-07-28 / SDK v2 — Migration Audit (COMPLETED) — Date: 2026-08-16 (audit) · 2026-08-17 (implementation) · Author: TD_MCP Phase 2
 - **`PICKED_FROM.md`** — PICKED_FROM.md — TD_MCP provenance audit — This file tracks every technique, idea, and feature absorbed into TD_MCP from
 - **`README.md`** — TouchDesigner MCP (`td-mcp`) — [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)

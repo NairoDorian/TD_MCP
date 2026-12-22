@@ -1,12 +1,12 @@
 # Tool reference
 
-**128 tools across two servers.** They are deliberately split, because they
+**135 tools across two servers.** They are deliberately split, because they
 have different requirements and different risks.
 
 | Server | Tools | Needs TouchDesigner | What it is |
 |---|---|---|---|
 | `td-mcp-offline` | 66 | No | Documentation, RAG, network authoring, validation, scoring, planning, reading saved `.toe`/`.tox` files |
-| `td-mcp-live` | 62 | Yes | Everything that touches a running session (61 bridge handlers + `get_non_default_params`) |
+| `td-mcp-live` | 69 | Yes | Everything that touches a running session (68 bridge handlers + `get_non_default_params`) |
 
 Set `TD_MCP_TOOL_PROFILE=core|build|full` (default `full`) on either server to trim the advertised tool list for smaller context windows.
 
@@ -45,7 +45,7 @@ max-risk policy admit code it meant to block.
 
 ---
 
-## Live server — 62 tools
+## Live server — 69 tools
 
 Everything below requires the bridge component running inside TouchDesigner.
 See [TOUCHDESIGNER_COMPONENT.md](TOUCHDESIGNER_COMPONENT.md).
@@ -92,6 +92,7 @@ See [DIAGNOSTICS.md](DIAGNOSTICS.md) for the full story.
 | `create_node` | WRITE_ADDITIVE | Accepts a display name (`"Noise TOP"`) or an opType (`"noiseTOP"`); auto-places in family lanes when no position is given. |
 | `build_and_verify` | WRITE_ADDITIVE | create → set → **all four error surfaces** → viewport verdict → offline validate/score/heal, in one call. |
 | `connect_nodes` / `disconnect_nodes` | WRITE_ADDITIVE | Wire by path and index. A wire across networks is refused (TouchDesigner would drop the existing wire and report nothing) with the Select operator to use instead; a connector index that does not exist is explained. |
+| `wire_insert` | WRITE_ADDITIVE | Creates a new operator at the midpoint between two connected siblings and splices it into `from_path -> to_path[to_input]` (refuses non-connected and cross-COMP pairs; self-guarded). |
 | `delete_node` | **DESTRUCTIVE** | Refuses paths under `TD_MCP_PROTECTED_PATHS`. Reports the rewire TouchDesigner makes (deleting the middle of a chain connects its input to what it fed) under `rewired`, and inputs left empty under `left_unwired`. |
 | `annotate` | WRITE_ADDITIVE | Comments, titled boxes and network boxes: `list` / `create` (frame operators named in `around`, or a `rect`) / `update` / `delete`. Annotations are utility operators -- invisible to `list_nodes`, `find_nodes`, `get_node` and `op()` -- so this is the only tool that sees them. `list_nodes` says how many a network has. |
 | `rename_node`, `copy_node` | WRITE_ADDITIVE | |
@@ -145,7 +146,8 @@ numbers answers that badly and expensively. Every reader reduces by default.
 | Tool | Risk | Notes |
 |---|---|---|
 | `capture_viewport` | READ_ONLY | Unique PNG under `<temp>/td_mcp_captures/capture_<hex>.png` (pruned via `TD_MCP_CAPTURE_KEEP=30`) + `is_black` / `is_flat` verdict; optional TOP `width` downscale (`cv2`). Returns a real MCP **image block**. |
-| `observe` | READ_ONLY | Still **plus** motion: `is_static` across N frames. |
+| `observe` | READ_ONLY | Still **plus** motion: `is_static` across N frames; pass `strip=true` for a labelled horizontal filmstrip PNG returned as an MCP image block. |
+| `capture_grid` | READ_ONLY | Captures 1..9 operators (any family) and stitches them into a labelled PNG contact sheet returned as an MCP image block. |
 
 > A network that renders one correct frame and then freezes is structurally
 > valid, visually plausible and completely broken. No single-frame verdict can
@@ -159,6 +161,11 @@ numbers answers that badly and expensively. Every reader reduces by default.
 | Tool | Risk | Notes |
 |---|---|---|
 | `list_nodes`, `find_nodes`, `get_node` | READ_ONLY | |
+| `get_dependencies` | READ_ONLY | Zero-cook impact analysis: upstream/downstream wires, docking, and parameter/expression/bind references across `scope`. |
+| `read_textport` | READ_ONLY | Buffered `stdout`/`stderr` lines from TD's Textport (`tail`, `stream`, regex `pattern`); runs on HTTP thread even when paused/stalled. |
+| `clear_textport` | WRITE_CHECKPOINT | Clears the bridge's Textport ring buffer (runs on HTTP thread). |
+| `undo` | WRITE_CHECKPOINT / **DESTRUCTIVE** | `status \| undo \| redo` on TouchDesigner's global undo/redo stack (runs outside `_undo_block`; `undo`/`redo` are DESTRUCTIVE). |
+| `save_project` | WRITE_CHECKPOINT / **DESTRUCTIVE** | Safe `.toe` save with `incremental=true` numbering and overwrite refusal (`overwrite=true` is DESTRUCTIVE). Switches the open session's `project.name`/`project.folder`. |
 | `search_network` | READ_ONLY | Zero-cook regex search across `name`, `comment`, `par`, `dat`, and `tags` (BFS walk, depth & `max_hits` capped). |
 | `list_dialogs` | READ_ONLY | HTTP-thread Win32 `EnumWindows` list of non-main, non-viewer dialog windows for TD's PID (works when a modal dialog stalls the main thread). |
 | `dismiss_dialog` | **DESTRUCTIVE** | HTTP-thread Win32 `PostMessageW` (`close \| ok \| cancel`); refuses main windows and floating viewers. |

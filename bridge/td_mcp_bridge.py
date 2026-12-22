@@ -426,6 +426,7 @@ _SELF_GUARDED = {
     "restore_network": ("target_parent", False),
     "edit_custom_parameters": ("path", False),
     "reinit_extensions": ("path", False),
+    "wire_insert": ("to_path", False),
     "annotate": ("path", False),
     # Unfenced before 1.17: build_and_verify creates in `path`, the rest move,
     # recolour or comment an operator -- the bridge's own included.
@@ -445,16 +446,22 @@ _RISK = {
     "set_dat_text": "DESTRUCTIVE",
     "clear_script_errors": "WRITE_CHECKPOINT",
     "reinit_extensions": "WRITE_CHECKPOINT",
+    "clear_textport": "WRITE_CHECKPOINT",
+    "undo": "WRITE_CHECKPOINT",
+    "save_project": "WRITE_CHECKPOINT",
     "dismiss_dialog": "DESTRUCTIVE",
-    "capture_viewport": "READ_ONLY", "describe_op_type": "READ_ONLY",
+    "capture_viewport": "READ_ONLY", "capture_grid": "READ_ONLY",
+    "describe_op_type": "READ_ONLY",
     "describe_td_tools": "READ_ONLY", "diff_chop": "READ_ONLY", "find_nodes": "READ_ONLY",
-    "get_connections": "READ_ONLY", "get_errors": "READ_ONLY", "get_node": "READ_ONLY",
+    "get_connections": "READ_ONLY", "get_dependencies": "READ_ONLY",
+    "get_errors": "READ_ONLY", "get_node": "READ_ONLY",
     "get_parameter_info": "READ_ONLY", "get_parameters": "READ_ONLY",
     "get_performance": "READ_ONLY", "get_resource": "READ_ONLY", "health": "READ_ONLY",
     "list_dialogs": "READ_ONLY",
     "list_nodes": "READ_ONLY", "map_network": "READ_ONLY", "observe": "READ_ONLY",
     "project_info": "READ_ONLY", "read_chop": "READ_ONLY", "read_dat": "READ_ONLY",
-    "read_pop": "READ_ONLY", "read_top": "READ_ONLY", "scan_network": "READ_ONLY",
+    "read_pop": "READ_ONLY", "read_textport": "READ_ONLY", "read_top": "READ_ONLY",
+    "scan_network": "READ_ONLY",
     "screenshot": "READ_ONLY", "search_network": "READ_ONLY",
     "ui_state": "READ_ONLY", "validate_network": "READ_ONLY",
 }
@@ -471,6 +478,10 @@ def effective_risk(tool, args=None):
     if tool == "save_tox" and a.get("overwrite"):
         return "DESTRUCTIVE"
     if tool == "edit_custom_parameters" and str(a.get("action", "")).lower() in ("remove", "remove_page"):
+        return "DESTRUCTIVE"
+    if tool == "undo" and str(a.get("action", "")).lower() in ("undo", "redo"):
+        return "DESTRUCTIVE"
+    if tool == "save_project" and a.get("overwrite"):
         return "DESTRUCTIVE"
     return _RISK.get(tool, "WRITE_ADDITIVE")
 
@@ -895,15 +906,18 @@ def _run_tool(tool, args):
                or _guard_call(tool, args))
     if refused is not None:
         return _wrap(refused)
-    with _undo_block(tool):
+    if tool == "undo":
         result = _journaled(tool, args, lambda: _wrap(fn(args or {})))
+    else:
+        with _undo_block(tool):
+            result = _journaled(tool, args, lambda: _wrap(fn(args or {})))
     view = _follow(tool, args, result)
     if view is not None:
         result["view"] = view
     return result
 
 
-_HTTP_THREAD_TOOLS = {"list_dialogs", "dismiss_dialog"}
+_HTTP_THREAD_TOOLS = {"list_dialogs", "dismiss_dialog", "read_textport", "clear_textport"}
 
 
 def _invoke(tool, args):
@@ -973,7 +987,7 @@ def _ws_push(event):
 # version lets the live server say so on the first call instead. Keep in sync
 # with pyproject.toml [project].version -- scripts/check_bridge_stale.py fails
 # CI when they diverge.
-BRIDGE_VERSION = "1.21.0"
+BRIDGE_VERSION = "1.22.0"
 
 
 # Server identity lives ON THE SERVER OBJECT (td_mcp_started_at / td_mcp_version),
@@ -5028,8 +5042,8 @@ def _frame_signature(node):
         return []
 
 
-def _do_observe(path, frames=_MOTION_FRAMES, detail="normal"):
-    """Capture a still *and* judge whether the render is moving.
+def _do_observe(path, frames=_MOTION_FRAMES, detail="normal", strip=False):
+    """Capture a still (or filmstrip with strip=True) *and* judge whether the render is moving.
 
     `capture_viewport` answers "is there a picture"; this answers "is anything
     happening". A feedback or audio-reactive network that renders a correct
@@ -5054,6 +5068,7 @@ def _do_observe(path, frames=_MOTION_FRAMES, detail="normal"):
                                       "directly, not inside batch"})
     return {"ok": True, "path": node.path, "verdict": verdict,
             "motion": {"is_static": None, "frames": 0}, "file": still.get("file"),
+            "strip": bool(strip),
             "note": "same-frame call: motion not judged"}
 
 
@@ -5148,33 +5163,100 @@ def _observe_sample(path):
     return _frame_signature(node)
 
 
+def _observe_sample_frame(path, want_bgr=False):
+    """Main thread: one forced cook, 8x8 luma signature, and optional BGR thumbnail."""
+    node = _op(path)
+    if node is None:
+        return None
+    _force_cook(node)
+    sig = _frame_signature(node)
+    thumb = None
+    if want_bgr:
+        try:
+            import numpy as np
+            arr = node.numpyArray()
+            if arr is not None and arr.ndim == 3 and arr.shape[2] >= 3:
+                rgb = _pixels_0_255(np, arr[..., :3])
+                # TOP.numpyArray() is bottom-to-top in TD; flip vertically for display.
+                bgr = np.ascontiguousarray(np.clip(rgb[::-1, :, ::-1], 0, 255).astype(np.uint8))
+                thumb = bgr
+        except Exception:  # noqa: BLE001
+            thumb = None
+    return {"sig": sig, "thumb": thumb}
+
+
+def _save_filmstrip(thumbs):
+    """Stitch BGR frames horizontally with frame labels into a PNG in td_mcp_captures."""
+    valid = [(i, t) for i, t in enumerate(thumbs) if t is not None]
+    if not valid:
+        return None, "no frame pixels captured for filmstrip"
+    try:
+        import cv2
+        import numpy as np
+    except Exception:  # noqa: BLE001
+        return None, "cv2/numpy not available for filmstrip"
+    target_w = 240
+    tiles = []
+    # Normalize height across all tiles so hconcat never fails.
+    first_h, first_w = valid[0][1].shape[:2]
+    target_h = max(1, int(round(first_h * (target_w / float(max(1, first_w))))))
+    for idx, img in valid:
+        tile = cv2.resize(img, (target_w, target_h), interpolation=cv2.INTER_AREA)
+        bar = np.zeros((22, target_w, 3), dtype=np.uint8)
+        cv2.putText(bar, f"f{idx}", (6, 15), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45, (235, 235, 235), 1, cv2.LINE_AA)
+        tiles.append(cv2.vconcat([bar, tile]))
+    strip_img = cv2.hconcat(tiles)
+    cap_dir = _capture_dir()
+    out = os.path.join(cap_dir, "observe_strip_%s.png" % secrets.token_hex(6))
+    if not cv2.imwrite(out, strip_img):
+        return None, "cv2 failed to write filmstrip"
+    _prune_captures(cap_dir, protect=out)
+    return out, None
+
+
 def _observe_across_frames(args):
     """HTTP thread: sample ``frames`` signatures with a real frame between each.
 
-    ``observe`` exists to catch a network that renders one good frame and then
-    freezes, so its samples must straddle frames -- see _do_observe.
+    When ``strip=True``, stitches the sampled frames into a labelled filmstrip PNG.
     """
     path = args.get("path")
     detail = args.get("detailLevel", "normal")
+    want_strip = bool(args.get("strip", False))
     count = max(2, _cap(args.get("frames", _MOTION_FRAMES), _MOTION_MAX_FRAMES))
-    first = _call_on_main(_observe_sample, path)
+    first = _call_on_main(_observe_sample_frame, path, want_strip)
     if first is None:
         return _wrap({"ok": False, "error": "not found: %s" % path})
-    signatures = [first] if first else []
+    signatures = [first["sig"]] if first["sig"] else []
+    thumbs = [first["thumb"]] if want_strip else []
     for _ in range(count - 1):
         time.sleep(0.05)  # > one frame at 60 fps: let the timeline advance
-        sig = _call_on_main(_observe_sample, path)
-        if sig:
-            signatures.append(sig)
+        sample = _call_on_main(_observe_sample_frame, path, want_strip)
+        if sample:
+            if sample["sig"]:
+                signatures.append(sample["sig"])
+            if want_strip:
+                thumbs.append(sample["thumb"])
     motion = motion_verdict(signatures)
     still = _call_on_main(_do_capture_viewport, path, detail)
     verdict = dict(still.get("verdict") or {})
     verdict.update({"is_static": motion["is_static"], "motion_caption": motion["caption"]})
     out = {"ok": True, "path": path, "verdict": verdict, "motion": motion,
            "is_static": motion["is_static"]}
-    if still.get("file"):
+    strip_note = None
+    if want_strip:
+        strip_file, strip_note = _save_filmstrip(thumbs)
+        if strip_file:
+            out["file"] = strip_file
+            out["strip"] = True
+            out["strip_frames"] = sum(1 for t in thumbs if t is not None)
+        elif still.get("file"):
+            out["file"] = still["file"]
+    elif still.get("file"):
         out["file"] = still["file"]
-    if not signatures:
+    if strip_note:
+        out["note"] = strip_note
+    elif not signatures:
         out["note"] = ("no pixel data available on this operator; motion "
                        "could not be judged")
     return out
@@ -6493,7 +6575,8 @@ _DISPATCH = {
     "capture_viewport": lambda a: _do_capture_viewport(a.get("path"), a.get("detailLevel", "normal"),
                                                        a.get("width")),
     "observe": lambda a: _do_observe(a.get("path"), a.get("frames", 3),
-                                     a.get("detailLevel", "normal")),
+                                     a.get("detailLevel", "normal"),
+                                     bool(a.get("strip", False))),
     "get_resource": lambda a: _do_get_resource(a.get("uri")),
     "describe_td_tools": lambda a: _do_describe(),
     "batch": lambda a: _do_batch(a.get("ops", [])),
@@ -6557,6 +6640,16 @@ _DISPATCH = {
     "reinit_extensions": lambda a: _do_reinit_extensions(a.get("path")),
     "list_dialogs": lambda a: _do_list_dialogs(),
     "dismiss_dialog": lambda a: _do_dismiss_dialog(a.get("hwnd"), a.get("title"), a.get("action", "close")),
+    "read_textport": lambda a: _do_read_textport(a.get("tail", 100), a.get("stream", "all"), a.get("pattern")),
+    "clear_textport": lambda a: _do_clear_textport(),
+    "undo": lambda a: _do_undo(a.get("action", "status"), a.get("steps", 1)),
+    "get_dependencies": lambda a: _do_get_dependencies(a.get("path"), a.get("direction", "both"),
+                                                       a.get("depth", 3), a.get("scope", "/project1")),
+    "save_project": lambda a: _do_save_project(a.get("path"), bool(a.get("incremental")),
+                                               bool(a.get("overwrite"))),
+    "capture_grid": lambda a: _do_capture_grid(a.get("paths"), a.get("cols"), a.get("tile_width", 320)),
+    "wire_insert": lambda a: _do_wire_insert(a.get("from_path"), a.get("to_path"), a.get("op_type"),
+                                             a.get("name"), a.get("to_input", 0)),
     "health": lambda a: _do_health(a.get("path"), a.get("seconds", 0.5)),
 }
 _MULTI_FRAME_TOOLS["health"] = _health_across_frames
@@ -7117,6 +7210,525 @@ _server = None
 _thread = None
 
 
+# ---------------------------------------------------------------------------
+# Wave 19: Textport tee, Undo/Redo, Dependencies, Safe Save, Grid, Wire Insert,
+# and Live Instance Registry.
+# ---------------------------------------------------------------------------
+import collections as _collections  # noqa: E402
+
+_TEXTPORT_MAX_LINES = max(50, int(os.environ.get("TD_MCP_TEXTPORT_MAX_LINES", "500")))
+_textport_lock = threading.Lock()
+_textport_buf = _collections.deque(maxlen=_TEXTPORT_MAX_LINES)
+_orig_streams = {"stdout": None, "stderr": None}
+_registry_lock = threading.Lock()
+
+
+class _TextportTee:
+    """Forwards stdout/stderr to TD's Textport while keeping a bounded ring buffer."""
+
+    _TDMCP_TEE = True
+
+    def __init__(self, target, stream_name):
+        self._target = target
+        self._stream_name = stream_name
+
+    def write(self, data):
+        if data:
+            txt = data if isinstance(data, str) else str(data)
+            if txt:
+                with _textport_lock:
+                    for line in txt.splitlines():
+                        _textport_buf.append({
+                            "ts": round(time.time(), 3),
+                            "stream": self._stream_name,
+                            "text": line[:1000],
+                        })
+        return self._target.write(data)
+
+    def flush(self):
+        return self._target.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._target, name)
+
+
+def _install_textport_tee():
+    import sys as _sys
+    for sname in ("stdout", "stderr"):
+        cur = getattr(_sys, sname, None)
+        if cur is None:
+            continue
+        while getattr(cur, "_TDMCP_TEE", False) and hasattr(cur, "_target"):
+            cur = cur._target
+        _orig_streams[sname] = cur
+        setattr(_sys, sname, _TextportTee(cur, sname))
+
+
+def _remove_textport_tee():
+    import sys as _sys
+    for sname in ("stdout", "stderr"):
+        orig = _orig_streams.get(sname)
+        if orig is not None:
+            setattr(_sys, sname, orig)
+            _orig_streams[sname] = None
+
+
+def _do_read_textport(tail=100, stream="all", pattern=None):
+    """Read recent buffered stdout/stderr lines from TouchDesigner's Textport."""
+    try:
+        n = max(1, min(int(tail or 100), _TEXTPORT_MAX_LINES))
+    except (TypeError, ValueError):
+        n = 100
+    st = str(stream or "all").strip().lower()
+    rx = None
+    if pattern:
+        try:
+            rx = re.compile(pattern, re.IGNORECASE)
+        except re.error as exc:
+            return {"ok": False, "error": f"invalid regex pattern: {exc}"}
+    with _textport_lock:
+        total = len(_textport_buf)
+        rows = list(_textport_buf)
+    if st in ("stdout", "stderr"):
+        rows = [r for r in rows if r["stream"] == st]
+    if rx is not None:
+        rows = [r for r in rows if rx.search(r["text"])]
+    lines = rows[-n:]
+    return {"ok": True, "count": len(lines), "total_buffered": total,
+            "stream": st, "lines": lines}
+
+
+def _do_clear_textport():
+    """Clear the bridge's buffered Textport ring buffer."""
+    with _textport_lock:
+        cleared = len(_textport_buf)
+        _textport_buf.clear()
+    return {"ok": True, "cleared": cleared}
+
+
+def _do_undo(action="status", steps=1):
+    """Inspect or step TouchDesigner's global undo/redo stack (status | undo | redo)."""
+    try:
+        u = ui.undo  # noqa: F821 - TD global
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"ui.undo unavailable: {exc}"}
+    act = str(action or "status").strip().lower()
+    try:
+        n = max(1, min(int(steps or 1), 10))
+    except (TypeError, ValueError):
+        n = 1
+
+    def _snapshot():
+        us = [str(x) for x in list(getattr(u, "undoStack", None) or [])]
+        rs = [str(x) for x in list(getattr(u, "redoStack", None) or [])]
+        return {
+            "state": bool(getattr(u, "state", False)),
+            "undo_stack": us[-20:],
+            "redo_stack": rs[-20:],
+            "can_undo": bool(us),
+            "can_redo": bool(rs),
+        }
+
+    if act == "status":
+        return {"ok": True, "action": "status", **_snapshot()}
+    if act == "undo":
+        performed = 0
+        for _ in range(n):
+            if not list(getattr(u, "undoStack", None) or []):
+                break
+            u.undo()
+            performed += 1
+        return {"ok": True, "action": "undo", "performed": performed, **_snapshot()}
+    if act == "redo":
+        performed = 0
+        for _ in range(n):
+            if not list(getattr(u, "redoStack", None) or []):
+                break
+            u.redo()
+            performed += 1
+        return {"ok": True, "action": "redo", "performed": performed, **_snapshot()}
+    return {"ok": False, "error": f"unknown action {action!r}; use status, undo, or redo"}
+
+
+def _walk_subtree(root_node, max_depth):
+    out = []
+    stack = [(root_node, 0)]
+    while stack:
+        cur, d = stack.pop(0)
+        if d >= max_depth:
+            continue
+        for child in (getattr(cur, "children", None) or []):
+            out.append(child)
+            if getattr(child, "isCOMP", False):
+                stack.append((child, d + 1))
+    return out
+
+
+def _do_get_dependencies(path, direction="both", depth=3, scope="/project1"):
+    """Zero-cook impact analysis: upstream/downstream wires, docking, and param/expr/bind references."""
+    node = _op(path)
+    if node is None:
+        return {"ok": False, "error": "not found"}
+    dir_norm = str(direction or "both").strip().lower()
+    if dir_norm not in ("upstream", "downstream", "both"):
+        return {"ok": False, "error": f"unknown direction {direction!r}; use upstream, downstream, or both"}
+    cap_depth = _cap(depth, MAX_DEPTH)
+
+    def _bfs_wires(start, attr):
+        seen = {start.path}
+        q = [(start, 0)]
+        out = []
+        while q:
+            cur, d = q.pop(0)
+            if d >= cap_depth:
+                continue
+            neighbors = list(getattr(cur, attr, None) or [])
+            for nb in neighbors:
+                if nb is None or getattr(nb, "path", None) in seen:
+                    continue
+                seen.add(nb.path)
+                out.append({"path": nb.path, "type": _op_type(nb), "depth": d + 1})
+                q.append((nb, d + 1))
+        return out
+
+    upstream = _bfs_wires(node, "inputs") if dir_norm in ("upstream", "both") else []
+    downstream = _bfs_wires(node, "outputs") if dir_norm in ("downstream", "both") else []
+    dock_parent = getattr(node, "dock", None)
+    docked = [d.path for d in (getattr(node, "docked", None) or []) if d is not None]
+
+    target_path = node.path
+    target_name = node.name
+    parent_path = node.parent().path if node.parent() else ""
+    ref_re = re.compile(
+        r"(?:^|[^A-Za-z0-9_/])(?:" + re.escape(target_path) + r")(?:$|[^A-Za-z0-9_])"
+        r"|op\(\s*['\"]" + re.escape(target_path) + r"['\"]\s*\)"
+    )
+    rel_re = re.compile(r"op\(\s*['\"](?:\./)?" + re.escape(target_name) + r"['\"]\s*\)")
+
+    referenced_by = []
+    if dir_norm in ("downstream", "both"):
+        scope_node = _op(scope or "/project1")
+        if scope_node is not None:
+            for other in _walk_subtree(scope_node, MAX_DEPTH):
+                if other.path == target_path:
+                    continue
+                same_parent = bool(other.parent() and other.parent().path == parent_path)
+                for p in (getattr(other, "par", None) or []):
+                    for attr, kind in (("expr", "expr"), ("bindExpr", "bind"), ("val", "par")):
+                        raw = getattr(p, attr, "")
+                        if not isinstance(raw, str) or not raw:
+                            continue
+                        hit = (raw == target_path or (same_parent and raw == target_name)
+                               or bool(ref_re.search(raw))
+                               or (same_parent and bool(rel_re.search(raw))))
+                        if hit:
+                            referenced_by.append({
+                                "path": other.path, "param": p.name,
+                                "kind": kind, "value": raw[:160],
+                            })
+                            break
+
+    references = []
+    if dir_norm in ("upstream", "both"):
+        for p in (getattr(node, "par", None) or []):
+            for attr, kind in (("expr", "expr"), ("bindExpr", "bind"), ("val", "par")):
+                raw = getattr(p, attr, "")
+                if not isinstance(raw, str) or not raw:
+                    continue
+                if kind in ("expr", "bind") and ("op(" in raw or "/" in raw):
+                    references.append({"param": p.name, "kind": kind, "value": raw[:160]})
+                    break
+                if kind == "par" and p.name in ("top", "chop", "sop", "dat", "pop", "comp",
+                                                "camera", "lights", "geometry", "material",
+                                                "pixeldat", "vertexdat", "computedat",
+                                                "instancetop", "instanceop", "envlightmap"):
+                    references.append({"param": p.name, "kind": "par", "value": raw[:160]})
+                    break
+
+    return {
+        "ok": True,
+        "path": target_path,
+        "direction": dir_norm,
+        "upstream": upstream,
+        "downstream": downstream,
+        "dock": dock_parent.path if dock_parent is not None else None,
+        "docked": docked,
+        "referenced_by": referenced_by[:200],
+        "references": references[:200],
+    }
+
+
+def _next_incremental_toe(base_path):
+    folder, fname = os.path.split(base_path)
+    stem, ext = os.path.splitext(fname)
+    if not ext:
+        ext = ".toe"
+    m = re.match(r"^(.*)\.(\d+)$", stem)
+    if m:
+        prefix, num = m.group(1), int(m.group(2)) + 1
+    else:
+        prefix, num = stem, 1
+    while True:
+        cand = os.path.join(folder, f"{prefix}.{num}{ext}")
+        if not os.path.exists(cand):
+            return cand
+        num += 1
+
+
+def _do_save_project(path=None, incremental=False, overwrite=False):
+    """Save the active TouchDesigner project safely (incremental numbering or explicit .toe path)."""
+    try:
+        proj = project  # noqa: F821 - TD global
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"project object unavailable: {exc}"}
+    cur_folder = str(getattr(proj, "folder", "") or "")
+    cur_name = str(getattr(proj, "name", "") or "untitled.toe")
+    cur_path = os.path.normcase(os.path.abspath(os.path.join(cur_folder, cur_name))) if cur_folder else ""
+
+    if path:
+        target = os.path.abspath(str(path))
+        if not target.lower().endswith(".toe"):
+            return {"ok": False, "error": f"project path must end with .toe: {path!r}"}
+        if incremental:
+            target = _next_incremental_toe(target)
+        elif os.path.exists(target) and os.path.normcase(target) != cur_path and not overwrite:
+            return {"ok": False, "error_code": "exists",
+                    "error": f"file already exists: {target} (pass overwrite=true or incremental=true)"}
+    elif incremental:
+        if not cur_folder:
+            return {"ok": False, "error": "project has no folder yet; pass an explicit path"}
+        target = _next_incremental_toe(os.path.join(cur_folder, cur_name))
+    else:
+        if not cur_folder:
+            return {"ok": False, "error": "project has no folder yet; pass an explicit path"}
+        target = os.path.join(cur_folder, cur_name)
+
+    try:
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        proj.save(target, saveExternalToxs=False)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"project.save failed: {exc}"}
+    return {
+        "ok": True,
+        "file": target,
+        "incremental": bool(incremental),
+        "project_name": str(getattr(proj, "name", "")),
+        "project_folder": str(getattr(proj, "folder", "")),
+        "note": "project.save() switches the open session's project.name/folder to the saved file",
+    }
+
+
+def _stitch_capture_grid(tiles, cols=None, tile_width=320):
+    """Stitch captured tile dicts ({path, ok, file, verdict, error}) into a labelled grid PNG."""
+    import math
+    if not tiles:
+        return None, "no tiles to stitch"
+    try:
+        import cv2
+        import numpy as np
+    except Exception:  # noqa: BLE001
+        return None, "cv2/numpy not available for capture_grid"
+    tw = max(64, min(int(tile_width or 320), 640))
+    n = len(tiles)
+    c_count = max(1, min(int(cols), n)) if cols else max(1, int(math.ceil(math.sqrt(n))))
+    r_count = int(math.ceil(n / float(c_count)))
+    th = max(48, int(round(tw * 9.0 / 16.0)))
+    hdr_h = 24
+    cell_h = th + hdr_h
+    canvas = np.full((r_count * cell_h, c_count * tw, 3), 24, dtype=np.uint8)
+    for idx, t in enumerate(tiles):
+        r, c = divmod(idx, c_count)
+        y0, x0 = r * cell_h, c * tw
+        label = (t.get("path") or "").rsplit("/", 1)[-1] or (t.get("path") or f"#{idx}")
+        if t.get("ok") and t.get("file") and os.path.exists(t["file"]):
+            img = cv2.imread(t["file"], cv2.IMREAD_COLOR)
+            if img is not None:
+                ih, iw = img.shape[:2]
+                scale = min(tw / float(max(1, iw)), th / float(max(1, ih)))
+                nw, nh = max(1, int(round(iw * scale))), max(1, int(round(ih * scale)))
+                resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA)
+                oy = y0 + hdr_h + (th - nh) // 2
+                ox = x0 + (tw - nw) // 2
+                canvas[oy:oy + nh, ox:ox + nw] = resized
+            v = t.get("verdict") or {}
+            badge = "BLK" if v.get("is_black") else ("FLT" if v.get("is_flat") else "OK")
+            color = (80, 90, 240) if badge == "BLK" else ((60, 200, 240) if badge == "FLT" else (110, 220, 120))
+            title = f"{idx + 1}. {label[:22]} [{badge}]"
+        else:
+            color = (80, 80, 240)
+            title = f"{idx + 1}. {label[:22]} [ERR]"
+        cv2.rectangle(canvas, (x0, y0), (x0 + tw - 1, y0 + hdr_h - 1), (40, 42, 48), -1)
+        cv2.putText(canvas, title, (x0 + 6, y0 + 16), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.42, color, 1, cv2.LINE_AA)
+    cap_dir = _capture_dir()
+    out = os.path.join(cap_dir, "capture_grid_%s.png" % secrets.token_hex(6))
+    if not cv2.imwrite(out, canvas):
+        return None, "cv2 failed to write grid image"
+    _prune_captures(cap_dir, protect=out)
+    return out, None
+
+
+def _do_capture_grid(paths, cols=None, tile_width=320):
+    """Capture 1..9 operators and stitch them into a single labelled PNG contact sheet."""
+    if not isinstance(paths, (list, tuple)) or not paths:
+        return {"ok": False, "error": "paths must be a non-empty list of 1..9 operator paths"}
+    if len(paths) > 9:
+        return {"ok": False, "error": f"capture_grid supports at most 9 paths, got {len(paths)}"}
+    tiles = []
+    for p in paths:
+        res = _do_capture_viewport(p, detail="normal", width=tile_width)
+        tiles.append({
+            "path": p, "ok": bool(res.get("ok")), "file": res.get("file"),
+            "verdict": res.get("verdict"), "error": res.get("error"),
+        })
+    grid_file, note = _stitch_capture_grid(tiles, cols=cols, tile_width=tile_width)
+    out = {
+        "ok": any(t["ok"] for t in tiles),
+        "count": len(tiles),
+        "tiles": [{k: t[k] for k in ("path", "ok", "verdict", "error") if t.get(k) is not None} for t in tiles],
+    }
+    if grid_file:
+        out["file"] = grid_file
+    if note:
+        out["note"] = note
+    return out
+
+
+def _capture_grid_multi(args):
+    """HTTP thread: capture 1..9 operators (any family) and stitch into one PNG grid."""
+    paths = args.get("paths")
+    if not isinstance(paths, (list, tuple)) or not paths:
+        return _wrap({"ok": False, "error": "paths must be a non-empty list of 1..9 operator paths"})
+    if len(paths) > 9:
+        return _wrap({"ok": False, "error": f"capture_grid supports at most 9 paths, got {len(paths)}"})
+    tw = args.get("tile_width", 320)
+    cols = args.get("cols")
+    tiles = []
+    for p in paths:
+        res = _capture_any_family({"path": p, "detailLevel": "normal", "width": tw})
+        tiles.append({
+            "path": p, "ok": bool(res.get("ok")), "file": res.get("file"),
+            "verdict": res.get("verdict"), "error": res.get("error"),
+        })
+    grid_file, note = _stitch_capture_grid(tiles, cols=cols, tile_width=tw)
+    out = {
+        "ok": any(t["ok"] for t in tiles),
+        "count": len(tiles),
+        "tiles": [{k: t[k] for k in ("path", "ok", "verdict", "error") if t.get(k) is not None} for t in tiles],
+    }
+    if grid_file:
+        out["file"] = grid_file
+    if note:
+        out["note"] = note
+    return out
+
+
+_MULTI_FRAME_TOOLS["capture_grid"] = _capture_grid_multi
+
+
+def _do_wire_insert(from_path, to_path, op_type, name=None, to_input=0):
+    """Create a new operator and splice it into an existing wire between two siblings."""
+    src = _op(from_path)
+    dst = _op(to_path)
+    if src is None:
+        return {"ok": False, "error": f"source not found: {from_path}"}
+    if dst is None:
+        return {"ok": False, "error": f"destination not found: {to_path}"}
+    sp = src.parent()
+    dp = dst.parent()
+    if sp is None or dp is None or sp.path != dp.path:
+        return {"ok": False, "error": "wire_insert requires sibling operators in the same COMP"}
+    idx = int(to_input or 0)
+    conns = list(getattr(dst, "inputConnectors", None) or [])
+    if idx < 0 or idx >= len(conns):
+        return {"ok": False, "error": f"{dst.path} has no input connector {idx}"}
+    current_src = None
+    in_ops = list(getattr(conns[idx], "connections", None) or [])
+    if in_ops:
+        owner = getattr(in_ops[0], "owner", None)
+        current_src = owner
+    if current_src is None or current_src.path != src.path:
+        return {"ok": False,
+                "error": f"{dst.path}[{idx}] is not currently connected to {src.path}"}
+    mx = int((int(getattr(src, "nodeX", 0)) + int(getattr(dst, "nodeX", 0))) / 2)
+    my = int((int(getattr(src, "nodeY", 0)) + int(getattr(dst, "nodeY", 0))) / 2)
+    created = _do_create(sp.path, op_type, name=name, nodeX=mx, nodeY=my)
+    if not created.get("ok"):
+        return created
+    new_path = created["path"]
+    c1 = _do_connect_nodes(src.path, new_path, 0, 0)
+    if not c1.get("ok"):
+        return {"ok": False, "error": f"created {new_path} but failed src->new wire: {c1.get('error')}"}
+    c2 = _do_connect_nodes(new_path, dst.path, 0, idx)
+    if not c2.get("ok"):
+        return {"ok": False, "error": f"created {new_path} but failed new->dst wire: {c2.get('error')}"}
+    return {"ok": True, "path": new_path, "from": src.path, "to": dst.path,
+            "to_input": idx, "position": [mx, my]}
+
+
+def _instances_file():
+    base = os.environ.get("TD_MCP_HOME") or os.path.join(os.path.expanduser("~"), ".td_mcp")
+    return os.path.join(base, "instances.json")
+
+
+def _register_instance(port):
+    fp = _instances_file()
+    key = f"127.0.0.1:{int(port)}"
+    try:
+        td_build = str(app.build)  # noqa: F821 - TD global
+    except Exception:  # noqa: BLE001
+        td_build = None
+    try:
+        proj_name = os.path.join(str(project.folder), str(project.name)) if project.folder else str(project.name)  # noqa: F821
+    except Exception:  # noqa: BLE001
+        proj_name = None
+    now = time.time()
+    entry = {
+        "host": "127.0.0.1", "port": int(port), "pid": os.getpid(),
+        "project": proj_name, "td_build": td_build,
+        "bridge_version": BRIDGE_VERSION, "started_at": now, "updated_at": now,
+    }
+    with _registry_lock:
+        try:
+            os.makedirs(os.path.dirname(fp), exist_ok=True)
+            data = {}
+            if os.path.exists(fp):
+                try:
+                    with open(fp, encoding="utf-8") as fh:
+                        loaded = json.load(fh)
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except (OSError, ValueError):
+                    data = {}
+            data[key] = entry
+            tmp = fp + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2)
+            os.replace(tmp, fp)
+        except OSError:
+            pass
+
+
+def _unregister_instance(port):
+    fp = _instances_file()
+    key = f"127.0.0.1:{int(port)}"
+    with _registry_lock:
+        try:
+            if not os.path.exists(fp):
+                return
+            with open(fp, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if not isinstance(data, dict) or key not in data:
+                return
+            del data[key]
+            tmp = fp + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2)
+            os.replace(tmp, fp)
+        except (OSError, ValueError):
+            pass
+
+
 def start():
     global _server, _thread
     if _server is not None:
@@ -7133,6 +7745,7 @@ def start():
     _MAIN_THREAD = threading.current_thread()
     # Read here, on the main thread, what the HTTP thread needs later.
     _remember_bridge_dir()
+    _install_textport_tee()
     try:
         host = f"TouchDesigner {app.build}"  # noqa: F821 - TD global
     except Exception:  # noqa: BLE001
@@ -7150,6 +7763,7 @@ def start():
     # Stamp before serving, so no request can read an unstamped server.
     _server.td_mcp_started_at = time.time()
     _server.td_mcp_version = BRIDGE_VERSION
+    _register_instance(TD_MCP_PORT)
     _thread = threading.Thread(target=_server.serve_forever, daemon=True)
     _thread.start()
     debug(f"td_mcp bridge v{BRIDGE_VERSION} started on http://127.0.0.1:{_server.server_address[1]}")
@@ -7161,11 +7775,15 @@ def stop():
     # the previous module load is still up; adopt it so Restart works.
     targets = [_server] if _server is not None else _orphaned_servers(TD_MCP_PORT)
     if not targets:
+        _unregister_instance(TD_MCP_PORT)
+        _remove_textport_tee()
         return
     for srv in targets:
         _shutdown_server(srv)
     _server = None
     _thread = None
+    _unregister_instance(TD_MCP_PORT)
+    _remove_textport_tee()
     debug("td_mcp bridge stopped")
 
 
