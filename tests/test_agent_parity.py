@@ -43,7 +43,8 @@ CLIENT_ONLY = {
 
 
 def _bridge_dispatch_keys() -> set[str]:
-    text = open(BRIDGE_PATH, encoding="utf-8").read()
+    with open(BRIDGE_PATH, encoding="utf-8") as fh:
+        text = fh.read()
     start = text.index("_DISPATCH = {") + len("_DISPATCH = {")
     end = text.index("\n}\n", start)
     block = text[start:end]
@@ -56,7 +57,8 @@ def _agent_schema_names() -> set[str]:
 
 def _agent_dispatch_branches() -> set[str]:
     """Names handled by an ``if``/``elif name == "X":`` branch in ``chat()``."""
-    text = open(AGENT_PATH, encoding="utf-8").read()
+    with open(AGENT_PATH, encoding="utf-8") as fh:
+        text = fh.read()
     return set(re.findall(r'\b(?:if|elif)\s+name\s*==\s*"([a-z0-9_]+)"', text))
 
 

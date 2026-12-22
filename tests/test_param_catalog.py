@@ -192,7 +192,8 @@ class TestCatalogHoldsNoMachineState:
         import os
         import re
         for path in glob.glob(os.path.join(pc.CATALOG_DIR, "*.json")):
-            text = open(path, encoding="utf-8").read()
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
             assert not re.search(r"[/\\](Users|home)[/\\]", text), path
 
     def test_sanitize_strips_each_kind_of_machine_state(self):

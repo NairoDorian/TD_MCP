@@ -143,7 +143,8 @@ def test_bool_not_treated_as_int():
 
 def test_bridge_protocol_version_bumped():
     """The bridge's initialize response should advertise 2026-07-28, not 2024-11-05."""
-    text = open(BRIDGE_PATH, encoding="utf-8").read()
+    with open(BRIDGE_PATH, encoding="utf-8") as fh:
+        text = fh.read()
     assert "2026-07-28" in text, "bridge should advertise MCP 2026-07-28 protocol"
     assert '"protocolVersion": "2024-11-05"' not in text, \
         "bridge should not still advertise the old 2024-11-05 protocol"
@@ -151,13 +152,15 @@ def test_bridge_protocol_version_bumped():
 
 def test_bridge_json_safe_handles_non_finite():
     """The bridge's _json_safe source must reference math.isfinite for inf/nan."""
-    text = open(BRIDGE_PATH, encoding="utf-8").read()
+    with open(BRIDGE_PATH, encoding="utf-8") as fh:
+        text = fh.read()
     assert "math.isfinite" in text, "bridge _json_safe must guard non-finite floats"
 
 
 def test_bridge_json_safe_handles_numpy():
     """The bridge's _json_safe source must handle numpy generic/ndarray."""
-    text = open(BRIDGE_PATH, encoding="utf-8").read()
+    with open(BRIDGE_PATH, encoding="utf-8") as fh:
+        text = fh.read()
     assert "_np.generic" in text or "np.generic" in text, \
         "bridge _json_safe must convert numpy scalars"
     assert "ndarray" in text, \

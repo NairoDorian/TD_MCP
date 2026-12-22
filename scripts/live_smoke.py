@@ -358,6 +358,97 @@ async def live() -> None:
                     probe=_disc.http_probe, include_registry=True)
                 check("live: discover finds running bridge via registry + HTTP probe",
                       any(i["port"] == td_live.PORT for i in found_inst), found_inst)
+                # Wave 20 / v1.23.0 checks
+                pi_v = _text(await s.call_tool("project_info", {}))
+                check("live: project_info exposes project_folder and project_path",
+                      pi_v.get("ok") and bool(pi_v.get("project_folder")) and bool(pi_v.get("project_path")), pi_v)
+                ep_out = _text(await s.call_tool("execute_python", {
+                    "code": "print('hello_v123')\nresult = 123"}))
+                check("live: execute_python captures stdout",
+                      ep_out.get("ok") and ep_out.get("result") == 123 and "hello_v123" in (ep_out.get("stdout") or ""), ep_out)
+                # Text DAT read_dat + set_dat_text(mode='lines') + ui.undo callback
+                await s.call_tool("create_node", {"path": SCRATCH, "type": "textDAT", "name": "txt_v123"})
+                await s.call_tool("set_dat_text", {"path": SCRATCH + "/txt_v123", "text": "a\nb\nc\n"})
+                rd_t = _text(await s.call_tool("read_dat", {"path": SCRATCH + "/txt_v123", "start_line": 2, "end_line": 2}))
+                await s.call_tool("set_dat_text", {
+                    "path": SCRATCH + "/txt_v123", "mode": "lines", "start_line": 2, "end_line": 2, "text": "B_EDIT"})
+                rd_after = _text(await s.call_tool("read_dat", {"path": SCRATCH + "/txt_v123"}))
+                await s.call_tool("undo", {"action": "undo", "steps": 1})
+                rd_undone = _text(await s.call_tool("read_dat", {"path": SCRATCH + "/txt_v123"}))
+                check("live: read_dat text slice, set_dat_text lines, and undo callback",
+                      rd_t.get("format") == "text" and rd_t.get("text") == "b"
+                      and "B_EDIT" in (rd_after.get("text") or "")
+                      and "B_EDIT" not in (rd_undone.get("text") or "")
+                      and "b" in (rd_undone.get("text") or ""),
+                      {"slice": rd_t, "after": rd_after, "undone": rd_undone})
+                # Table DAT edit_table
+                await s.call_tool("create_node", {"path": SCRATCH, "type": "tableDAT", "name": "tbl_v123"})
+                et1 = _text(await s.call_tool("edit_table", {
+                    "path": SCRATCH + "/tbl_v123", "action": "set_rows", "values": [["k", "v"], ["x", "1"]]}))
+                et2 = _text(await s.call_tool("edit_table", {
+                    "path": SCRATCH + "/tbl_v123", "action": "set_cell", "row": 1, "col": "v", "value": "99"}))
+                et3 = _text(await s.call_tool("edit_table", {
+                    "path": SCRATCH + "/tbl_v123", "action": "append_row", "values": ["y", "2"]}))
+                et4 = _text(await s.call_tool("edit_table", {
+                    "path": SCRATCH + "/tbl_v123", "action": "delete_row", "row": 1}))
+                tbl_rows = _text(await s.call_tool("read_dat", {"path": SCRATCH + "/tbl_v123", "format": "rows"}))
+                check("live: edit_table CRUD verified via read_dat(rows)",
+                      et1.get("ok") and et2.get("ok") and et3.get("ok") and et4.get("ok")
+                      and tbl_rows.get("rows") == [["k", "v"], ["y", "2"]],
+                      {"rows": tbl_rows, "et4": et4})
+                # reset, unbind, and sequence blocks
+                await s.call_tool("create_node", {"path": SCRATCH, "type": "constantCHOP", "name": "seq_c"})
+                await s.call_tool("set_parameters", {
+                    "path": SCRATCH + "/seq_c",
+                    "params": {"const": [{"name": "a", "value": 0.5}, {"name": "b", "value": 1.5}]}})
+                gp_seq = _text(await s.call_tool("get_parameters", {
+                    "path": SCRATCH + "/seq_c", "names": "const0name,const1value"}))
+                await s.call_tool("create_node", {"path": SCRATCH, "type": "glslTOP", "name": "seq_g"})
+                sv_g = _text(await s.call_tool("set_parameters", {
+                    "path": SCRATCH + "/seq_g",
+                    "params": {"vec": [{"name": "uA", "value": [1, 2, 3, 4]}]}}))
+                gp_rst = _text(await s.call_tool("set_parameters", {
+                    "path": SCRATCH + "/seq_c", "params": {"const1value": {"reset": True}}}))
+                check("live: set_parameters sequence blocks (constantCHOP + glslTOP) and reset",
+                      gp_seq.get("params", {}).get("const0name") == "a"
+                      and float(gp_seq.get("params", {}).get("const1value", 0)) == 1.5
+                      and sv_g.get("ok") is True and gp_rst.get("ok") is True,
+                      {"seq": gp_seq, "glsl": sv_g, "rst": gp_rst})
+                # Momentary pulse_parameter
+                await s.call_tool("create_node", {"path": SCRATCH, "type": "triggerCHOP", "name": "trig_v123"})
+                mp_res = _text(await s.call_tool("pulse_parameter", {
+                    "path": SCRATCH + "/trig_v123", "param": "trigger"}))
+                check("live: pulse_parameter auto-holds Momentary parameter for 1 frame",
+                      mp_res.get("ok") and mp_res.get("frames") == 1, mp_res)
+                # introspect_python
+                ip_cls = _text(await s.call_tool("introspect_python", {"target": "TOP", "pattern": "save"}))
+                ip_op = _text(await s.call_tool("introspect_python", {"target": SCRATCH + "/noise1", "pattern": "save"}))
+                check("live: introspect_python inspects TD class and live op",
+                      ip_cls.get("ok") and any(m["name"] == "save" for m in ip_cls.get("members", []))
+                      and ip_op.get("ok") and any(m["name"] == "save" for m in ip_op.get("members", [])),
+                      {"cls": ip_cls.get("count"), "op": ip_op.get("count")})
+                # list_palette + load_tox
+                lp = _text(await s.call_tool("list_palette", {"query": "checker"}))
+                lt = _text(await s.call_tool("load_tox", {
+                    "parent_path": SCRATCH, "palette": "Generators/checker", "name": "pal_checker"}))
+                check("live: list_palette and load_tox load built-in Palette .tox",
+                      lp.get("ok") and lp.get("count", 0) >= 1 and lt.get("ok") and lt.get("name") == "pal_checker",
+                      {"lp": lp.get("count"), "lt": lt})
+                # root get_performance excludes /sys and /ui
+                pf_root = _text(await s.call_tool("get_performance", {"path": "/", "limit": 50}))
+                pf_paths = [c.get("path", "") for c in pf_root.get("cooks", [])]
+                check("live: get_performance('/') excludes /sys and /ui by default",
+                      pf_root.get("ok") and not any(p.startswith(("/sys", "/ui", "/local")) for p in pf_paths),
+                      {"count": pf_root.get("count"), "sample": pf_paths[:5]})
+                # Missing node returns stable error_code + MCP is_error=True (SDK v2 snake_case)
+                miss_res = await s.call_tool("get_node", {"path": SCRATCH + "/definitely_missing"})
+                miss_json = _text(miss_res)
+                is_err = bool(getattr(miss_res, "is_error", False) or getattr(miss_res, "isError", False))
+                check("live: failed tool returns error_code='not_found' and MCP is_error=True",
+                      is_err and miss_json.get("error_code") == "not_found",
+                      {"is_error": getattr(miss_res, "is_error", None),
+                       "isError": getattr(miss_res, "isError", None),
+                       "payload": miss_json})
             finally:
                 done = _text(await s.call_tool("delete_node", {"path": SCRATCH}))
                 check("live: cleanup", done.get("ok"), done)

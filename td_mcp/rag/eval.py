@@ -99,6 +99,15 @@ QUERIES = [
     {"q": "blur top filter size in pixels", "exp": ["blur_top"]},
     {"q": "timer chop cycle limit maximum cycles", "exp": ["timer_chop"]},
     {"q": "text dat content language python glsl json", "exp": ["text_dat"]},
+    # --- TD 2025.33550 additions (v1.23): POPs, MATs, GLSL, extensions, CHOPs ---
+    {"q": "pbr material metallic roughness maps", "exp": ["pbr_mat"]},
+    {"q": "glsl mat custom shader material", "exp": ["glsl_mat"]},
+    {"q": "filter chop smoothing types gaussian", "exp": ["filter_chop"]},
+    {"q": "geometry comp instancing transforms", "exp": ["geometry_comp", "instancing_recipe"]},
+    {"q": "environment light comp ibl lighting", "exp": ["environment_light_comp"]},
+    {"q": "point cloud pop noise displacement", "exp": ["noise_pop", "point_generator_pop"]},
+    {"q": "python extension initializeExtensions class", "exp": [["extension_classes", "comp_class"]]},
+    {"q": "select chop channel rename filter", "exp": ["select_chop"]},
 ]
 
 #: Size of the query set before the parameter-lookup block above, so the

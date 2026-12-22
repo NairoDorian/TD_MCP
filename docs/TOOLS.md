@@ -1,12 +1,12 @@
 # Tool reference
 
-**135 tools across two servers.** They are deliberately split, because they
+**139 tools across two servers.** They are deliberately split, because they
 have different requirements and different risks.
 
 | Server | Tools | Needs TouchDesigner | What it is |
 |---|---|---|---|
 | `td-mcp-offline` | 66 | No | Documentation, RAG, network authoring, validation, scoring, planning, reading saved `.toe`/`.tox` files |
-| `td-mcp-live` | 69 | Yes | Everything that touches a running session (68 bridge handlers + `get_non_default_params`) |
+| `td-mcp-live` | 73 | Yes | Everything that touches a running session (72 bridge handlers + `get_non_default_params`) |
 
 Set `TD_MCP_TOOL_PROFILE=core|build|full` (default `full`) on either server to trim the advertised tool list for smaller context windows.
 
@@ -36,16 +36,18 @@ judged by its steps, an unknown value fails closed. `build_network(replace=true)
 `annotate(action="delete")` and `save_tox(overwrite=true)` count as
 DESTRUCTIVE. See [SECURITY.md](SECURITY.md#risk-classes).
 
-**The four DESTRUCTIVE tools** are `delete_node`, `execute_python`,
-`set_dat_text` and `bind_parameter_expression`. The last two are there because
-they hand TouchDesigner caller-supplied Python by another name: a parameter
-expression is evaluated, and a DAT's text *is* the program for an
-Execute/Script DAT. Classifying either below `execute_python` would let a
-max-risk policy admit code it meant to block.
+**The eight always-`DESTRUCTIVE` live tools** are `delete_node`,
+`execute_python`, `set_dat_text`, `edit_table`, `load_tox`,
+`bind_parameter_expression`, `exec_node_method`, and `dismiss_dialog` (plus
+destructive action variants: `build_network(replace=true)`,
+`annotate(action="delete")`, `save_tox(overwrite=true)`,
+`save_project(overwrite=true)`, `edit_custom_parameters(action="remove"|"remove_page")`,
+and `undo(action="undo"|"redo")`). Code-bearing tools are classified
+`DESTRUCTIVE` so a max-risk policy cannot admit code execution by another route.
 
 ---
 
-## Live server — 69 tools
+## Live server — 73 tools
 
 Everything below requires the bridge component running inside TouchDesigner.
 See [TOUCHDESIGNER_COMPONENT.md](TOUCHDESIGNER_COMPONENT.md).
@@ -70,7 +72,7 @@ See [DIAGNOSTICS.md](DIAGNOSTICS.md) for the full story.
 | `health` | READ_ONLY | What TouchDesigner does **not** call an error, sampled across real frames: expressions that raise (`errors()` stays empty until the next cook), dead binds, failed extensions, COMPs with cooking off, bypassed, never-cooked and idle operators, operators over half a frame, a paused or stalled timeline -- plus every error and warning. `clean` only with no error and no warning. Run it before saying a network works. |
 | `clear_script_errors` | WRITE_CHECKPOINT | Script errors persist until cleared — a transient failure keeps badging an operator whose code is already correct. |
 | `validate_network` | READ_ONLY | Layout lint (overlaps, origin, docking) plus cook errors. |
-| `get_performance` | READ_ONLY | Ranks child cook times to surface hotspots. |
+| `get_performance` | READ_ONLY | Ranks cook times to surface hotspots; `path="/"` defaults to `depth=min(4, MAX_DEPTH)` and excludes `/sys`, `/ui`, `/local` unless `include_system=true`. |
 
 ```jsonc
 // get_errors on a GLSL TOP that failed to compile
@@ -112,10 +114,10 @@ See [DIAGNOSTICS.md](DIAGNOSTICS.md) for the full story.
 | `ui_state` | READ_ONLY | What the user is looking at: network per editor pane, current/selected operators, operator under the mouse, window, monitors, perform mode, status bar, timeline. |
 | `build_network` | WRITE_ADDITIVE | A whole network in ONE call (one Ctrl+Z): create, parameters (read back), wires, flags, DAT text, left-to-right placement, per-operator report and cook errors. Takes the spec `td_validate_build` checks offline; names are resolved against the catalog first. |
 | `describe_op_type` | READ_ONLY | Parameter names, labels, styles, creation defaults and menu tokens for an operator **type**, probed off a throwaway instance in `/sys/quiet` -- which is never cooked, so sequence block parameters that only exist after a first cook (Primitive POP `pt0posx`) are added from the catalog, marked `from_catalog`. Reports `sequences`. Look before you guess. |
-| `pulse_parameter` | WRITE_ADDITIVE | Pulse a pulse parameter (reset, reload, start). Setting `true` on one does nothing in TD. |
+| `pulse_parameter` | WRITE_ADDITIVE | Pulse a Pulse or Momentary parameter (`frames` supported; Momentary defaults to `frames=1`). Setting `true` on one does nothing in TD. |
 | `get_parameter_info` | READ_ONLY | Full schema: label, value, **expr**, mode, default, page, style, bounds, menu. The expression *is* the configuration; `value` is one reading of it. A name past the last block of a sequence is reported under `missing` and **not looked up** -- in TouchDesigner the lookup itself would add the blocks. |
 | `get_non_default_params` | READ_ONLY | Only what differs from default — the token-efficient read for a large network. |
-| `set_parameters` | WRITE_ADDITIVE | Close-match suggestions on a misspelled name. Values: a constant, `{"expr": ...}`, `{"bind": ...}`, `{"mode": "constant", "val": ...}`. Every write is read back: an invalid menu token, a write that raised (a dead bind) or an unknown name makes the call `ok: false`; notes report clamps, an expression switched to constant (its text is kept), a write that went **through a bind** to its master, and sequences grown by naming a later block (`const2value`). Growth of 64+ blocks in one call is refused. |
+| `set_parameters` | WRITE_ADDITIVE | Close-match suggestions on a misspelled name. Values: a constant, `{"expr": ...}`, `{"bind": ...}`, `{"reset": true}`, `{"unbind": true}`, `{"pulse": true, "frames": N}`, `{"mode": "constant", "val": ...}`, or declarative sequence block lists (`const: [{"name": "a", "value": 0.5}]`). Every write is read back: an invalid menu token, a write that raised (a dead bind) or an unknown name makes the call `ok: false`. Growth of 64+ blocks in one call is refused. |
 | `bind_parameter_expression` | **DESTRUCTIVE** | Sets `.expr`, snaps mode to EXPRESSION, evaluates, and returns any **new** cook errors so a bad expression cannot silently no-op. |
 
 ### Reading data — reductions, not dumps
@@ -127,10 +129,11 @@ numbers answers that badly and expensively. Every reader reduces by default.
 |---|---|---|---|
 | `read_chop` | READ_ONLY | per-channel `count/min/max/mean/std` | `format="values"` |
 | `diff_chop` | READ_ONLY | min/max/mean/std deltas between two CHOPs | — |
-| `read_dat` | READ_ONLY | per-column stats + first/last rows | `format="rows"` |
-| `read_pop` | READ_ONLY | attribute metadata; values gated on point count | `format="values"` |
+| `read_dat` | READ_ONLY | Table DAT: per-column stats + edge rows (`format="rows"` for raw rows). Text DAT (auto-detected): line-numbered slice (`start_line`/`end_line`) + UTF-8 `sha256`. |
+| `read_pop` | READ_ONLY | Attribute metadata; GPU-only `-1` counts reported as `null` + `*_unknown: true`; values gated on point count. |
 | `read_top` | READ_ONLY | width/height | — |
-| `set_dat_text` | **DESTRUCTIVE** | Replace, append, or patch (`mode="replace"|"append"|"patch"`, `find`/`replace`); optimistic concurrency via `expected_sha256`; attaches sibling GLSL `shader_errors`. Editing a file-synced DAT writes to disk and re-runs attached scripts. |
+| `set_dat_text` | **DESTRUCTIVE** | Replace, append, patch, or line range (`mode="replace"|"append"|"patch"|"lines"`); CRLF preservation, `ui.undo` callback registration, optimistic concurrency via `expected_sha256`, sibling GLSL `shader_errors`. |
+| `edit_table` | **DESTRUCTIVE** | Cell/row editing on Table DATs (`set_cell \| append_row \| delete_row \| set_rows \| clear`) with optional `expected_sha256` CAS and `ui.undo` callback (gated by `TD_MCP_ALLOW_EXEC`). |
 | `edit_custom_parameters` | WRITE_ADDITIVE / **DESTRUCTIVE** | `list \| add \| update \| remove \| remove_page` on COMP custom parameters (`^[A-Z][a-z0-9]*$`, primitive defaults only). `remove`/`remove_page` are DESTRUCTIVE. |
 | `reinit_extensions` | WRITE_CHECKPOINT | Calls `initializeExtensions()` and checks `scriptErrors()` (gated by `TD_MCP_ALLOW_EXEC=1`, self-guarded). |
 
@@ -182,6 +185,9 @@ numbers answers that badly and expensively. Every reader reduces by default.
 | `snapshot_network` / `restore_network` | WRITE_ADDITIVE | Durable `.tox` checkpoint that survives the undo stack. **Preserves code** — unlike a TDN checkpoint. |
 | `export_recipe` / `import_recipe` | WRITE_ADDITIVE | Portable JSON blueprint carrying params, **expressions**, **binds** and **authored DAT text**. |
 | `save_tox` | WRITE_ADDITIVE | |
+| `list_palette` | READ_ONLY | Enumerates built-in TouchDesigner Palette `.tox` components from `app.samplesFolder/Palette`. |
+| `load_tox` | **DESTRUCTIVE** | Loads a local `.tox` file or Palette ID (e.g. `Generators/checker`, path-traversal refused) into `parent_path` (gated by `TD_MCP_ALLOW_EXEC`). |
+| `introspect_python` | READ_ONLY | Inspects Python members, signatures, and docstrings on an operator path, allowlisted TD global, or class on `td`/`tdu`. |
 | `timeline` | WRITE_ADDITIVE | status / play / pause / frame / seek / rate. **Pausing is refused by default** — see below. |
 | `exec_node_method` | **DESTRUCTIVE** | Gated by the exec flag. Calls any method, `destroy()` included (classed additive before 1.17). |
 | `execute_python` | **DESTRUCTIVE** | Gated. Statically lints for TD's global `run()` on a worker thread. |

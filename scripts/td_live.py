@@ -229,6 +229,13 @@ def close(save: bool = True) -> None:
                        else ["kill", str(info["pid"])], capture_output=True, check=False)
         gone = wait_for(lambda: status() is None, 10)
         how = "closed (quit() is ignored from the bridge, so its process was ended after the save)"
+    if gone:
+        try:
+            sys.path.insert(0, str(ROOT))
+            from td_mcp import discover
+            discover.prune_stale_registry()
+        except Exception:  # noqa: BLE001
+            pass
     print("%s; TouchDesigner %s" % (
         "saved %s" % Path(info.get("file", "")).name if info.get("saved") else "not saved",
         how if gone else "did NOT close"))

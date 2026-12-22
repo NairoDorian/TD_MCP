@@ -26,7 +26,8 @@ BRIDGE_PATH = os.path.join(HERE, "bridge", "td_mcp_bridge.py")
 def _bridge_dispatch_keys():
     """Extract the keys of ``_DISPATCH`` from the bridge source (the bridge is
     TD-side code that cannot be imported by pytest)."""
-    text = open(BRIDGE_PATH, encoding="utf-8").read()
+    with open(BRIDGE_PATH, encoding="utf-8") as fh:
+        text = fh.read()
     # Extract from `_DISPATCH = {` through the final `}` before the `_redact_paths`
     # helper.  The lambdas' bodies may contain dict literals, so splitting on the
     # first `}` truncates — use the closing brace at line start instead.
@@ -80,7 +81,8 @@ def test_bridge_handlers_have_docstrings():
     advertised with a placeholder description instead of a real one.
     """
     import ast
-    text = open(BRIDGE_PATH, encoding="utf-8").read()
+    with open(BRIDGE_PATH, encoding="utf-8") as fh:
+        text = fh.read()
     tree = ast.parse(text)
     undocumented = sorted(
         node.name for node in ast.walk(tree)
@@ -94,7 +96,8 @@ def test_bridge_handlers_have_first_line():
     """The first docstring line must be non-empty (it becomes the tool
     description visible to MCP clients connecting directly to the bridge)."""
     import ast
-    text = open(BRIDGE_PATH, encoding="utf-8").read()
+    with open(BRIDGE_PATH, encoding="utf-8") as fh:
+        text = fh.read()
     tree = ast.parse(text)
     empty_first_line = []
     for node in ast.walk(tree):
@@ -108,7 +111,8 @@ def test_bridge_handlers_have_first_line():
 def test_bridge_jsonrpc_tools_list_uses_real_descriptions():
     """The bridge JSON-RPC tools/list must call ``_tool_description`` and must
     not inline the ``f"Bridge tool: {name}"`` placeholder."""
-    text = open(BRIDGE_PATH, encoding="utf-8").read()
+    with open(BRIDGE_PATH, encoding="utf-8") as fh:
+        text = fh.read()
     idx = text.index('method == "tools/list"')
     section = text[idx:idx + 400]
     assert "_tool_description(name)" in section

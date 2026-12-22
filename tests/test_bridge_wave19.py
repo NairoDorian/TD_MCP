@@ -123,6 +123,7 @@ def test_save_project_overwrite_guard_and_incremental(bridge, tmp_path):
 
 
 def test_capture_grid_caps_and_stitches(bridge, tmp_path, monkeypatch):
+    import types
     br, td = bridge
     proj = td.root.op("/project1")
     monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
@@ -132,22 +133,53 @@ def test_capture_grid_caps_and_stitches(bridge, tmp_path, monkeypatch):
     bad_many = br["_do_capture_grid"]([f"/project1/n{i}" for i in range(10)])
     assert bad_many["ok"] is False
 
-    import numpy as np
-    cv2 = pytest.importorskip("cv2")
+    written = {}
+
+    class _FakeArr:
+        def __init__(self, shape):
+            self.shape = shape
+        def __setitem__(self, _key, _val):
+            return None
+
+    fake_np = types.ModuleType("numpy")
+    fake_np.uint8 = "uint8"
+    fake_np.full = lambda shape, _fill, dtype=None: _FakeArr(shape)
+
+    fake_cv2 = types.ModuleType("cv2")
+    fake_cv2.IMREAD_COLOR = 1
+    fake_cv2.INTER_AREA = 3
+    fake_cv2.FONT_HERSHEY_SIMPLEX = 0
+    fake_cv2.LINE_AA = 16
+    fake_cv2.imread = lambda _p, _flags=1: _FakeArr((64, 96, 3))
+    fake_cv2.resize = lambda _img, size, interpolation=None: _FakeArr((size[1], size[0], 3))
+    fake_cv2.rectangle = lambda *_a, **_kw: None
+    fake_cv2.putText = lambda *_a, **_kw: None
+
+    def _imwrite(path, arr):
+        written[path] = arr.shape
+        with open(path, "wb") as fh:
+            fh.write(b"PNGFAKE")
+        return True
+
+    fake_cv2.imwrite = _imwrite
+    monkeypatch.setitem(sys.modules, "numpy", fake_np)
+    monkeypatch.setitem(sys.modules, "cv2", fake_cv2)
+
     tops = []
     for i in range(3):
         t = proj.create("noiseTOP", f"g{i}")
-        img = np.full((64, 96, 3), 40 + i * 70, dtype=np.uint8)
-        def _mk_save(arr):
-            return lambda p: cv2.imwrite(p, arr)
-        t.save = _mk_save(img)
+        t.save = lambda p: open(p, "wb").close()
         tops.append(t.path)
 
     res = br["_do_capture_grid"](tops, cols=2, tile_width=160)
     assert res["ok"] is True and res["count"] == 3
     assert res.get("file") and os.path.exists(res["file"])
-    grid = cv2.imread(res["file"])
-    assert grid is not None and grid.shape[1] == 320
+    assert written[res["file"]][1] == 320
+
+    # Verify graceful note when cv2 is absent.
+    monkeypatch.setitem(sys.modules, "cv2", None)
+    grid_none, note = br["_stitch_capture_grid"]([{"path": "/project1/g0", "ok": True, "file": res["file"]}])
+    assert grid_none is None and note and "cv2" in note
 
 
 def test_wire_insert_midpoint_and_refusals(bridge, monkeypatch):
@@ -212,13 +244,16 @@ def test_config_gen_passes_project_token_profile_and_new_clients(tmp_path):
 
     ag = config_gen.write_configs(str(tmp_path / "ag"), project_dir="/p", client="antigravity", auth_token="T", tool_profile="build")
     assert os.path.exists(ag["antigravity_config"]) and ag["docs"].endswith("AGENTS.md")
-    ag_json = json.loads(open(ag["antigravity_config"], encoding="utf-8").read())
+    with open(ag["antigravity_config"], encoding="utf-8") as fh:
+        ag_json = json.load(fh)
     assert ag_json["mcpServers"]["td-mcp-live"]["env"]["TD_MCP_AUTH_TOKEN"] == "T"
 
     cx = config_gen.write_configs(str(tmp_path / "cx"), project_dir="/p", client="codex", auth_token="T", tool_profile="core")
-    toml_txt = open(cx["codex_toml"], encoding="utf-8").read()
+    with open(cx["codex_toml"], encoding="utf-8") as fh:
+        toml_txt = fh.read()
     assert "[mcp_servers.td-mcp-live]" in toml_txt and 'TD_MCP_TOOL_PROFILE = "core"' in toml_txt
 
     oc = config_gen.write_configs(str(tmp_path / "oc"), project_dir="/p", client="opencode")
-    oc_json = json.loads(open(oc["opencode_config"], encoding="utf-8").read())
+    with open(oc["opencode_config"], encoding="utf-8") as fh:
+        oc_json = json.load(fh)
     assert oc_json["$schema"].startswith("https://opencode.ai")

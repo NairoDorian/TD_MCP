@@ -415,6 +415,8 @@ _SELF_GUARDED = {
     "pulse_parameter": ("path", False),
     "bind_parameter_expression": ("path", False),
     "set_dat_text": ("path", False),
+    "edit_table": ("path", False),
+    "load_tox": ("parent_path", False),
     "rename_node": ("path", False),
     "set_flags": ("path", True),
     "exec_node_method": ("path", True),
@@ -444,6 +446,8 @@ _RISK = {
     "bind_parameter_expression": "DESTRUCTIVE", "delete_node": "DESTRUCTIVE",
     "exec_node_method": "DESTRUCTIVE", "execute_python": "DESTRUCTIVE",
     "set_dat_text": "DESTRUCTIVE",
+    "edit_table": "DESTRUCTIVE",
+    "load_tox": "DESTRUCTIVE",
     "clear_script_errors": "WRITE_CHECKPOINT",
     "reinit_extensions": "WRITE_CHECKPOINT",
     "clear_textport": "WRITE_CHECKPOINT",
@@ -457,7 +461,8 @@ _RISK = {
     "get_errors": "READ_ONLY", "get_node": "READ_ONLY",
     "get_parameter_info": "READ_ONLY", "get_parameters": "READ_ONLY",
     "get_performance": "READ_ONLY", "get_resource": "READ_ONLY", "health": "READ_ONLY",
-    "list_dialogs": "READ_ONLY",
+    "introspect_python": "READ_ONLY",
+    "list_dialogs": "READ_ONLY", "list_palette": "READ_ONLY",
     "list_nodes": "READ_ONLY", "map_network": "READ_ONLY", "observe": "READ_ONLY",
     "project_info": "READ_ONLY", "read_chop": "READ_ONLY", "read_dat": "READ_ONLY",
     "read_pop": "READ_ONLY", "read_textport": "READ_ONLY", "read_top": "READ_ONLY",
@@ -901,7 +906,7 @@ def _run_tool(tool, args):
     """Execute one tool inside its undo block. Main thread only."""
     fn = _DISPATCH.get(tool)
     if fn is None:
-        return {"ok": False, "error": f"unknown tool: {tool}"}
+        return _wrap({"ok": False, "error": f"unknown tool: {tool}"})
     refused = (policy_refusal(tool, args) or path_argument_error(tool, args)
                or _guard_call(tool, args))
     if refused is not None:
@@ -987,7 +992,7 @@ def _ws_push(event):
 # version lets the live server say so on the first call instead. Keep in sync
 # with pyproject.toml [project].version -- scripts/check_bridge_stale.py fails
 # CI when they diverge.
-BRIDGE_VERSION = "1.22.0"
+BRIDGE_VERSION = "1.23.0"
 
 
 # Server identity lives ON THE SERVER OBJECT (td_mcp_started_at / td_mcp_version),
@@ -1140,12 +1145,21 @@ def code_bearing_sources(op_type=None, params=None, text=None):
     for name in (params or {}):
         normalized_name = _normalized_ident(name)
         value = (params or {}).get(name)
-        # A {"expr": ...} form is an expression regardless of the param name.
-        is_expr_form = isinstance(value, dict) and "expr" in value
+        # A {"expr": ...} or {"bind": ...} form evaluates Python regardless of par name.
+        is_expr_form = isinstance(value, dict) and ("expr" in value or "bind" in value)
         is_dat_file = (normalized_type.endswith("dat")
                        and normalized_name in _DAT_FILE_PARAMS)
         if is_expr_form or is_dat_file or _is_code_param(normalized_type, normalized_name):
             sources.append("parameter %s" % (name,))
+        elif isinstance(value, (list, tuple)):
+            for idx, item in enumerate(value):
+                if not isinstance(item, dict):
+                    continue
+                for subk, subv in item.items():
+                    sub_norm = _normalized_ident(subk)
+                    sub_expr = isinstance(subv, dict) and ("expr" in subv or "bind" in subv)
+                    if sub_expr or _is_code_param(normalized_type, sub_norm):
+                        sources.append("parameter %s[%d].%s" % (name, idx, subk))
     if text is not None:
         # Any DAT's text can be executed (Execute/Script DATs run it directly,
         # and a Text DAT is one op('...').run() away), so a text write is a
@@ -2806,11 +2820,57 @@ def _do_execute_python(code):
     # Lint BEFORE running: a worker-thread run() does not raise, so the only
     # moment we can warn is the write itself (Embody v6.0.251).
     warning = threading_warning(code, "execute_python")
-    ns = {"op": op, "project": project, "me": me, "parent": parent}
-    exec(code, ns)  # noqa: S102 - intentional in-TD RCE, gated by host/exec flag
+    ns = {}
+    for gname in ("op", "ops", "root", "project", "me", "parent", "app", "ui", "tdu", "absTime", "mod"):
+        if gname in globals():
+            ns[gname] = globals()[gname]
+    import sys as _sys
+    buf = []
+    buf_len = [0]
+    truncated = [False]
+    orig_stdout = _sys.stdout
+
+    class _StdoutCapture:
+        def write(self, data):
+            s = data if isinstance(data, str) else str(data)
+            if s and not truncated[0]:
+                rem = MAX_DAT_BYTES - buf_len[0]
+                if rem <= 0:
+                    truncated[0] = True
+                elif len(s) > rem:
+                    buf.append(s[:rem])
+                    buf_len[0] += rem
+                    truncated[0] = True
+                else:
+                    buf.append(s)
+                    buf_len[0] += len(s)
+            try:
+                return orig_stdout.write(data)
+            except Exception:  # noqa: BLE001
+                return len(s)
+
+        def flush(self):
+            try:
+                orig_stdout.flush()
+            except Exception:  # noqa: BLE001
+                pass
+
+        def __getattr__(self, attr):
+            return getattr(orig_stdout, attr)
+
+    _sys.stdout = _StdoutCapture()
+    try:
+        exec(code, ns)  # noqa: S102 - intentional in-TD RCE, gated by host/exec flag
+    finally:
+        _sys.stdout = orig_stdout
     value = ns.get("__result__", ns.get("result", None))
     out = {"ok": True, "exec_mode": EXEC_MODE}
     out.update(_serialize_exec_result(value))
+    captured = "".join(buf)
+    if captured:
+        out["stdout"] = captured
+        if truncated[0]:
+            out["stdout_truncated"] = True
     if warning:
         out["warning"] = warning
     return out
@@ -3198,14 +3258,64 @@ def _do_set_parameters(path, params, detail="normal"):
         if tn and tn != p.name:
             tuplets.setdefault(tn, []).append(p)
     # A tuplet name with a list value: resolution=[1280, 720] -> resolutionw/h.
-    # (2025.33230 has no OP.parTuple; Par.tuplet/tupletName carry the grouping.)
+    # A sequence name with a list of dicts: const=[{"name": "a", "value": 1}]
+    # resizes seq.numBlocks and expands into const0name/const0value (verified 2025.33550).
     expanded = {}
+    op_seq = getattr(node, "seq", None)
     for k, v in params.items():
         if node.par[k] is None and k in tuplets and isinstance(v, (list, tuple)):
             for comp, cv in zip(tuplets[k], v):
                 expanded[comp.name] = cv
             notes[k] = "tuplet expanded to %s" % ", ".join(
                 c.name for c in tuplets[k][:len(v)])
+        elif (isinstance(v, list) and all(isinstance(item, dict) for item in v)
+              and op_seq is not None):
+            seq = getattr(op_seq, k, None)
+            if seq is None:
+                try:
+                    seq = op_seq[k]
+                except Exception:  # noqa: BLE001
+                    seq = None
+            if seq is None or not hasattr(seq, "numBlocks"):
+                expanded[k] = v
+                continue
+            cur_blocks = int(getattr(seq, "numBlocks", 0) or 0)
+            want_blocks = len(v)
+            if want_blocks - cur_blocks >= MAX_SEQUENCE_GROWTH:
+                return {"ok": False,
+                        "error": "refused: sequence %r would add %d or more blocks in one "
+                                 "call (TD_MCP_MAX_SEQUENCE_GROWTH)." % (k, MAX_SEQUENCE_GROWTH),
+                        "error_code": "limit_exceeded",
+                        "sequences": _sequence_sizes(node)}
+            if want_blocks == 0:
+                try:
+                    seq.numBlocks = 0
+                except Exception as exc:  # noqa: BLE001
+                    return {"ok": False, "error": "cannot shrink sequence %r to 0 blocks: %s" % (k, exc)}
+                applied[k] = []
+                notes[k] = "sequence resized to 0 blocks"
+                continue
+            try:
+                seq.numBlocks = want_blocks
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": "cannot resize sequence %r to %d blocks: %s" % (k, want_blocks, exc)}
+            all_pars = list(node.par)
+            available = [p.name for p in all_pars]
+            tuplets = {}
+            for p in all_pars:
+                tn = getattr(p, "tupletName", None)
+                if tn and tn != p.name:
+                    tuplets.setdefault(tn, []).append(p)
+            for idx, bdict in enumerate(v):
+                prefix = "%s%d" % (k, idx)
+                for subk, subv in bdict.items():
+                    full_name = subk if subk.startswith(prefix) else (prefix + subk)
+                    if node.par[full_name] is None and full_name in tuplets and isinstance(subv, (list, tuple)):
+                        for comp, cv in zip(tuplets[full_name], subv):
+                            expanded[comp.name] = cv
+                    else:
+                        expanded[full_name] = subv
+            notes[k] = "sequence set to %d block(s)" % want_blocks
         else:
             expanded[k] = v
     params = expanded
@@ -3221,6 +3331,25 @@ def _do_set_parameters(path, params, detail="normal"):
         try:
             was_mode = _par_mode_name(par)
             if isinstance(v, dict):
+                if v.get("reset"):
+                    if callable(getattr(par, "reset", None)):
+                        par.reset()
+                    else:
+                        par.mode = getattr(type(par.mode), "CONSTANT", par.mode)
+                        par.val = par.default
+                    applied[k] = {"reset": True, "val": _json_safe(par.eval())}
+                    continue
+                if v.get("unbind"):
+                    try:
+                        keep_val = par.eval()
+                    except Exception:  # noqa: BLE001
+                        keep_val = getattr(par, "val", None)
+                    par.mode = getattr(type(par.mode), "CONSTANT", par.mode)
+                    if "val" not in v and keep_val is not None:
+                        try:
+                            par.val = keep_val
+                        except Exception:  # noqa: BLE001
+                            pass
                 if "mode" in v:
                     wanted = str(v["mode"]).strip().upper()
                     if wanted not in ("CONSTANT", "EXPRESSION", "BIND"):
@@ -3232,15 +3361,17 @@ def _do_set_parameters(path, params, detail="normal"):
                     # Assigning bindExpr switches the mode to BIND (verified).
                     par.bindExpr = v["bind"]
                 if v.get("pulse"):
-                    par.pulse()
+                    _pulse_par(par, v.get("frames"))
                 if "val" in v:
                     par.val = v["val"]
                 applied[k] = v
-            elif getattr(par, "isPulse", False):
-                # Writing True to a pulse par is accepted and does nothing.
+            elif getattr(par, "isPulse", False) or getattr(par, "isMomentary", False):
+                # Writing True to a pulse/momentary par is accepted and does nothing.
                 if v:
-                    par.pulse()
-                applied[k] = "pulsed" if v else "not pulsed (false)"
+                    hold = _pulse_par(par, None)
+                    applied[k] = f"pulsed ({hold}f)" if hold is not None else "pulsed"
+                else:
+                    applied[k] = "not pulsed (false)"
             else:
                 token = _menu_token(par, v)
                 if token is not None and token != v:
@@ -3503,22 +3634,43 @@ def _do_describe_op_type(op_type, pattern=None, page=None, include_menus=True):
     return out
 
 
-def _do_pulse_parameter(path, param):
-    """Pulse a pulse-type parameter (reset, reload, start...). Setting True on
-    one is accepted by TD and does nothing; this calls ``par.pulse()``."""
+def _pulse_par(par, frames=None):
+    """Pulse a Pulse or Momentary parameter; returns held frame count or None."""
+    hold_frames = None
+    if frames is not None:
+        hold_frames = max(1, min(int(frames), 60))
+    elif getattr(par, "isMomentary", False):
+        hold_frames = 1
+    if hold_frames is not None:
+        try:
+            par.pulse(frames=hold_frames)
+            return hold_frames
+        except TypeError:
+            par.pulse()
+            return None
+    par.pulse()
+    return None
+
+
+def _do_pulse_parameter(path, param, frames=None):
+    """Pulse a pulse or momentary parameter (Momentary defaults to frames=1)."""
     node = _op(path)
     if node is None:
         return {"ok": False, "error": "not found"}
     par = _read_par(node, param) if param else None
     if par is None:
-        pulses = [p.name for p in node.par if getattr(p, "isPulse", False)]
+        pulses = [p.name for p in node.par
+                  if getattr(p, "isPulse", False) or getattr(p, "isMomentary", False)]
         return {"ok": False, "error": "unknown parameter %r on %s" % (param, node.path),
                 "pulse_parameters": pulses}
     if not getattr(par, "isPulse", False) and not getattr(par, "isMomentary", False):
         return {"ok": False, "error": "%s.%s is a %s parameter, not a pulse"
                 % (node.path, param, getattr(par, "style", "?"))}
-    par.pulse()
-    return {"ok": True, "path": node.path, "pulsed": param}
+    held = _pulse_par(par, frames=frames)
+    out = {"ok": True, "path": node.path, "pulsed": param}
+    if held is not None:
+        out["frames"] = held
+    return out
 
 
 def _do_disconnect_nodes(from_path, to_path, to_input=0):
@@ -3664,7 +3816,7 @@ def _now_abs_frame():
         return None
 
 
-def _do_get_performance(path, max_age_frames=10, depth=1, limit=25):
+def _do_get_performance(path, max_age_frames=10, depth=None, limit=25, include_system=False):
     """Rank cook times (ms, CPU+GPU) to find what is slowing a network down.
 
     ``cookTime`` is the duration of the LAST cook, however long ago: an
@@ -3673,8 +3825,11 @@ def _do_get_performance(path, max_age_frames=10, depth=1, limit=25):
     ``max_age_frames`` (from ``cookAbsFrame`` vs ``absTime.frame``) is marked
     ``stale``, gets no budget share and sorts after the live cooks.
     ``budget_pct`` is CPU+GPU against one frame at the project cook rate.
-    A non-COMP path profiles that one operator.
+    A non-COMP path profiles that one operator. When scanning root ``/`` or an
+    empty path, ``/sys``, ``/ui``, and ``/local`` are excluded unless
+    ``include_system=True``.
     """
+    is_root_scan = not path or str(path).strip() == "/"
     start = _op(path) if path else root  # noqa: F821
     if start is None:
         return {"ok": False, "error": "not found"}
@@ -3684,14 +3839,16 @@ def _do_get_performance(path, max_age_frames=10, depth=1, limit=25):
         fps = 60.0
     frame_ms = 1000.0 / fps
     now = _now_abs_frame()
+    eff_depth = (min(4, MAX_DEPTH) if is_root_scan else 1) if depth is None else max(1, min(int(depth), MAX_DEPTH))
     if getattr(start, "isCOMP", False):
-        depth = max(1, min(int(depth or 1), MAX_DEPTH))
         try:
-            nodes = start.findChildren(maxDepth=depth)
+            nodes = start.findChildren(maxDepth=eff_depth)
         except Exception:  # noqa: BLE001 - older doubles: direct children only
             nodes = list(getattr(start, "children", []))
     else:
         nodes = [start]
+    if is_root_scan and not include_system:
+        nodes = [c for c in nodes if not _is_system_path(getattr(c, "path", ""))]
     rows, stale = [], 0
     for c in nodes:
         cpu = float(getattr(c, "cpuCookTime", 0) or 0)
@@ -3711,10 +3868,27 @@ def _do_get_performance(path, max_age_frames=10, depth=1, limit=25):
         rows.append(row)
     rows.sort(key=lambda r: (bool(r.get("stale")), -(r["cpu_ms"] + r["gpu_ms"])))
     live = [r for r in rows if not r.get("stale")]
-    return {"ok": True, "fps": fps, "frame_budget_ms": round(frame_ms, 3),
-            "units": "ms", "count": len(rows), "stale_count": stale,
-            "live_total_budget_pct": round(sum(r.get("budget_pct", 0) for r in live), 2),
-            "hotspots": live[:5], "cooks": rows[:int(limit or 25)]}
+    out = {"ok": True, "fps": fps, "frame_budget_ms": round(frame_ms, 3),
+           "units": "ms", "depth": eff_depth, "count": len(rows),
+           "cooking_count": len(live), "stale_count": stale,
+           "live_total_budget_pct": round(sum(r.get("budget_pct", 0) for r in live), 2),
+           "hotspots": live[:5], "cooks": rows[:int(limit or 25)]}
+    try:
+        out["timeline_playing"] = bool(root.time.play)  # noqa: F821
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        rt = getattr(project, "realTime", None)  # noqa: F821
+        if isinstance(rt, bool):
+            out["real_time"] = rt
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def _is_system_path(path):
+    p = str(path or "")
+    return any(p == pref or p.startswith(pref + "/") for pref in ("/sys", "/ui", "/local"))
 
 
 def _do_validate_network(path, depth=2):
@@ -4274,19 +4448,39 @@ def _do_import_recipe(recipe, target_parent="*here"):
 
 
 def _do_project_info():
-    """Report the TouchDesigner build, bridge version, FPS, and project name."""
+    """Report the TouchDesigner build, bridge version, FPS, project path, and editor context."""
     # app.version still reports the legacy generation ("099"); the public
     # year.build identifier lives on app.build (dcc-mcp #5). Version-compat
     # checks compare against "2023.11000"-style builds, so they need the
     # latter -- td_build was previously unusable for that.
-    return {"ok": True,
-            "td_build": touchdesigner_release(getattr(app, "version", None),
-                                              getattr(app, "build", None)),
-            "td_version": str(getattr(app, "version", "")),
-            "bridge_version": BRIDGE_VERSION,
-            "server_started_at": _server_identity(_server)["started_at"],
-            "fps": project.cookRate,
-            "file": project.name}
+    proj_folder = str(getattr(project, "folder", "") or "")  # noqa: F821
+    proj_name = str(getattr(project, "name", "") or "")  # noqa: F821
+    proj_path = os.path.join(proj_folder, proj_name).replace("\\", "/") if proj_folder else proj_name
+    out = {"ok": True,
+           "td_build": touchdesigner_release(getattr(app, "version", None),
+                                             getattr(app, "build", None)),
+           "td_version": str(getattr(app, "version", "")),
+           "bridge_version": BRIDGE_VERSION,
+           "server_started_at": _server_identity(_server)["started_at"],
+           "fps": project.cookRate,
+           "file": proj_name,
+           "project_folder": proj_folder,
+           "project_path": proj_path}
+    try:
+        out["playing"] = bool(root.time.play)  # noqa: F821
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["frame"] = _json_safe(absTime.frame)  # noqa: F821
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        ne = _network_editor()
+        owner = getattr(ne, "owner", None) if ne is not None else None
+        out["active_network"] = owner.path if owner is not None else None
+    except Exception:  # noqa: BLE001
+        out["active_network"] = None
+    return out
 
 
 
@@ -5108,19 +5302,23 @@ def perf_summary(snapshots, fps=60.0, limit=25):
             "hotspots": rows[:5], "cooks": rows[:int(limit or 25)]}
 
 
-def _perf_sample(path, depth=1):
+def _perf_sample(path, depth=None, include_system=False):
     """Main thread: cook ``path``'s network once (its leaves pull everything
     upstream) and read each operator's cook times for that frame."""
+    is_root_scan = not path or str(path).strip() == "/"
     start = _op(path) if path else root  # noqa: F821
     if start is None:
         return None
+    eff_depth = (min(4, MAX_DEPTH) if is_root_scan else 1) if depth is None else max(1, min(int(depth), MAX_DEPTH))
     if getattr(start, "isCOMP", False):
         try:
-            nodes = start.findChildren(maxDepth=max(1, min(int(depth or 1), MAX_DEPTH)))
+            nodes = start.findChildren(maxDepth=eff_depth)
         except Exception:  # noqa: BLE001
             nodes = list(getattr(start, "children", []))
     else:
         nodes = [start]
+    if is_root_scan and not include_system:
+        nodes = [c for c in nodes if not _is_system_path(getattr(c, "path", ""))]
     for node in nodes:
         if not _output_targets(node):
             _force_cook(node)
@@ -5135,10 +5333,11 @@ def _perf_across_frames(args):
     samples = max(1, min(int(args.get("samples") or 1), 60))
     if samples == 1:
         return _call_on_main(_run_tool, "get_performance", args)
-    path, depth = args.get("path"), args.get("depth", 1)
+    path, depth = args.get("path"), args.get("depth")
+    include_system = bool(args.get("include_system", False))
     snapshots = []
     for _ in range(samples):
-        snap = _call_on_main(_perf_sample, path, depth)
+        snap = _call_on_main(_perf_sample, path, depth, include_system)
         if snap is None:
             return _wrap({"ok": False, "error": "not found: %s" % path})
         snapshots.append(snap)
@@ -5489,15 +5688,30 @@ def _do_read_pop(path, attribute=None, format="stats", max_points=None):
         return {"ok": False, "error": "not found"}
     # `numPoints` is a property and `numPrims` a bound method on the same
     # object -- TD is not consistent here, so read both tolerantly.
+    # GPU-only POPs in TD 2025.32460+ report -1 when count is unknown on CPU.
     num_points = _int_of(node, "numPoints")
+    num_prims = _int_of(node, "numPrims")
     attrs = _pop_attributes(node)
-    out = {"ok": True, "path": node.path, "numPoints": num_points,
-           "numPrims": _int_of(node, "numPrims"),
+    out = {"ok": True, "path": node.path,
+           "numPoints": None if (num_points is not None and num_points < 0) else num_points,
+           "numPrims": None if (num_prims is not None and num_prims < 0) else num_prims,
            "attributes": attrs}
+    notes = []
+    if num_points is not None and num_points < 0:
+        out["numPoints_unknown"] = True
+        notes.append("numPoints reported -1 (GPU-only count not synced to CPU)")
+    if num_prims is not None and num_prims < 0:
+        out["numPrims_unknown"] = True
+        notes.append("numPrims reported -1 (GPU-only count not synced to CPU)")
     if not attrs:
-        out["note"] = ("no point/prim/vertex attributes -- is this a POP? "
-                       "(TOPs, CHOPs and SOPs have none)")
+        notes.append("no point/prim/vertex attributes -- is this a POP? "
+                     "(TOPs, CHOPs and SOPs have none)")
+    if notes:
+        out["note"] = "; ".join(notes)
     if format == "meta":
+        return out
+    if num_points is not None and num_points < 0:
+        out["values_skipped"] = "numPoints is unknown (-1); cannot safely read back GPU-only POP attributes"
         return out
 
     ceiling = _cap(max_points if max_points is not None else MAX_SAMPLES,
@@ -5548,19 +5762,46 @@ def _do_read_top(path, detail="brief"):
     return info
 
 
-def _do_read_dat(path, rows=10, format="stats"):
-    """Read a DAT table. Reduces by default; full rows on request.
+def _do_read_dat(path, rows=10, format="stats", start_line=1, end_line=None):
+    """Read a Table DAT (stats or rows) or Text DAT (line-numbered text slice + sha256).
 
-    ``format='stats'`` returns per-column stats plus the first and last few
-    rows -- measured ~17x smaller than a full dump, and it preserves the two
-    things a caller reads a table for: the header and the shape of the data.
-    ``format='rows'`` restores the old behaviour (first `rows` rows verbatim).
+    ``format='stats'`` (default for tables) returns per-column stats plus edge rows.
+    ``format='rows'`` returns the first ``rows`` table rows verbatim.
+    ``format='text'`` (auto-selected for non-table Text DATs) returns UTF-8
+    ``sha256``, ``total_lines``, and a 1-based inclusive ``[start_line, end_line]`` slice.
     """
     node = _op(path)
     if node is None:
         return {"ok": False, "error": "not found"}
     num_rows = int(getattr(node, "numRows", 0) or 0)
     num_cols = int(getattr(node, "numCols", 0) or 0)
+    is_table = getattr(node, "isTable", None)
+    raw_text = getattr(node, "text", None)
+    if format == "text" or is_table is False or (
+            format != "rows" and num_rows == 0 and num_cols == 0 and isinstance(raw_text, str) and raw_text):
+        text = raw_text if isinstance(raw_text, str) else (
+            raw_text.decode("utf-8", errors="replace") if isinstance(raw_text, (bytes, bytearray)) else "")
+        sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        all_lines = text.splitlines()
+        total = len(all_lines)
+        s_line = max(1, int(start_line or 1))
+        if end_line is None:
+            e_line = min(total, s_line + MAX_ROWS - 1) if total else 0
+        else:
+            e_line = min(total, max(s_line - 1, int(end_line)))
+        sliced = all_lines[s_line - 1:e_line] if total and s_line <= total and e_line >= s_line else []
+        truncated = e_line < total
+        out = {
+            "ok": True, "path": node.path, "format": "text",
+            "total_lines": total, "start_line": s_line if sliced else 0,
+            "end_line": e_line if sliced else 0,
+            "bytes": len(text.encode("utf-8")), "sha256": sha,
+            "text": "\n".join(sliced),
+            "lines": [{"line": s_line + i, "text": ln} for i, ln in enumerate(sliced)],
+        }
+        if truncated:
+            out["truncated"] = True
+        return out
     if format == "rows":
         rows = _cap(rows, MAX_ROWS)
         data = [[node[r, c].val for c in range(num_cols)]
@@ -5634,8 +5875,28 @@ def _glsl_errors_for_dat(node):
     return errs
 
 
-def _do_set_dat_text(path, text="", expected_sha256=None, mode="replace", find=None, replace=None):
-    """Set, append, or patch a DAT's text with optional SHA-256 CAS and GLSL compile checks."""
+def _register_dat_undo(node_path, old_text, new_text):
+    """Register a ui.undo callback because TD does not record DAT text writes natively."""
+    try:
+        undo_obj = getattr(ui, "undo", None)  # noqa: F821 - TD global
+        add_cb = getattr(undo_obj, "addCallback", None)
+        if not callable(add_cb):
+            return False
+
+        def _cb(isUndo, info):
+            target = _op(info["path"])
+            if target is not None:
+                target.text = info["old"] if isUndo else info["new"]
+
+        add_cb(_cb, {"path": node_path, "old": old_text, "new": new_text})
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _do_set_dat_text(path, text="", expected_sha256=None, mode="replace", find=None, replace=None,
+                     start_line=None, end_line=None):
+    """Set, append, patch, or replace line range of a DAT's text with CAS, undo callback, and GLSL checks."""
     if not ALLOW_EXEC:
         return code_route_denied("set_dat_text", ["DAT text"])
     node = _op(path)
@@ -5652,21 +5913,43 @@ def _do_set_dat_text(path, text="", expected_sha256=None, mode="replace", find=N
                              "computed; re-read and retry",
                     "expected_sha256": str(expected_sha256).lower(),
                     "actual_sha256": actual}
+    eol = "\r\n" if "\r\n" in current else "\n"
     mode_norm = str(mode or "replace").strip().lower()
     if mode_norm == "replace":
         new_text = text
     elif mode_norm == "append":
-        new_text = current + (text if isinstance(text, str) else str(text))
+        add_s = text if isinstance(text, str) else str(text)
+        if eol == "\r\n":
+            add_s = add_s.replace("\r\n", "\n").replace("\n", "\r\n")
+        new_text = current + add_s
     elif mode_norm == "patch":
         if not find:
             return {"ok": False, "error": "mode='patch' requires non-empty 'find'"}
         if replace is None:
             return {"ok": False, "error": "mode='patch' requires 'replace'"}
-        if find not in current:
+        f_s, r_s = find, replace
+        if eol == "\r\n":
+            f_s = f_s.replace("\r\n", "\n").replace("\n", "\r\n")
+            r_s = r_s.replace("\r\n", "\n").replace("\n", "\r\n")
+        if f_s not in current:
             return {"ok": False, "error": f"patch target not found in {node.path}: {find!r}"}
-        new_text = current.replace(find, replace)
+        new_text = current.replace(f_s, r_s)
+    elif mode_norm == "lines":
+        if start_line is None:
+            return {"ok": False, "error": "mode='lines' requires 'start_line' (1-based)"}
+        s_ln = int(start_line)
+        e_ln = s_ln if end_line is None else int(end_line)
+        lines = current.splitlines()
+        if s_ln < 1 or e_ln < s_ln or s_ln > len(lines) + 1:
+            return {"ok": False,
+                    "error": f"invalid line range {s_ln}..{e_ln} for {len(lines)} line(s)"}
+        rep_s = text if isinstance(text, str) else str(text)
+        rep_lines = rep_s.replace("\r\n", "\n").split("\n") if rep_s != "" else []
+        trailing_eol = current.endswith(("\n", "\r\n"))
+        lines[s_ln - 1:min(e_ln, len(lines))] = rep_lines
+        new_text = eol.join(lines) + (eol if trailing_eol and lines else "")
     else:
-        return {"ok": False, "error": f"unknown mode {mode!r}; use replace, append, or patch"}
+        return {"ok": False, "error": f"unknown mode {mode!r}; use replace, append, patch, or lines"}
     encoded = new_text.encode("utf-8") if isinstance(new_text, str) else new_text
     if len(encoded) > MAX_DAT_BYTES:
         return {"ok": False,
@@ -5682,6 +5965,7 @@ def _do_set_dat_text(path, text="", expected_sha256=None, mode="replace", find=N
         stored = getattr(node, "text", new_text)
         stored_bytes = stored.encode("utf-8") if isinstance(stored, str) else stored
         new_sha = hashlib.sha256(stored_bytes).hexdigest()
+        _register_dat_undo(node.path, current, stored if isinstance(stored, str) else new_text)
         out = {"ok": True, "path": node.path, "mode": mode_norm, "sha256": new_sha,
                "normalized": stored_bytes != encoded}
         if warning:
@@ -6560,7 +6844,7 @@ _DISPATCH = {
     "set_parameters": lambda a: _do_set_parameters(a.get("path"), a.get("params", {}), a.get("detailLevel", "normal")),
     "get_parameters": lambda a: _do_get_parameters(a.get("path"), a.get("detailLevel", "normal"),
                                                    a.get("names"), a.get("non_default", False)),
-    "pulse_parameter": lambda a: _do_pulse_parameter(a.get("path"), a.get("param")),
+    "pulse_parameter": lambda a: _do_pulse_parameter(a.get("path"), a.get("param"), a.get("frames")),
     "describe_op_type": lambda a: _do_describe_op_type(a.get("op_type") or a.get("type"),
                                                        a.get("pattern"), a.get("page"),
                                                        a.get("include_menus", True)),
@@ -6586,10 +6870,12 @@ _DISPATCH = {
     "read_pop": lambda a: _do_read_pop(a.get("path"), a.get("attribute"),
                                        a.get("format", "stats"), a.get("max_points")),
     "read_top": lambda a: _do_read_top(a.get("path"), a.get("detailLevel", "brief")),
-    "read_dat": lambda a: _do_read_dat(a.get("path"), a.get("rows", 10), a.get("format", "stats")),
+    "read_dat": lambda a: _do_read_dat(a.get("path"), a.get("rows", 10), a.get("format", "stats"),
+                                       a.get("start_line", 1), a.get("end_line")),
     "set_dat_text": lambda a: _do_set_dat_text(a.get("path"), a.get("text", ""),
                                                a.get("expected_sha256"), a.get("mode", "replace"),
-                                               a.get("find"), a.get("replace")),
+                                               a.get("find"), a.get("replace"),
+                                               a.get("start_line"), a.get("end_line")),
     "scan_network": lambda a: _do_scan_network(a.get("path"), _cap(a.get("depth", 3), MAX_DEPTH)),
     "build_and_verify": lambda a: _do_build_and_verify(a.get("path"), a.get("type"), a.get("name"), a.get("params")),
     "connect_nodes": lambda a: _do_connect_nodes(a.get("from_path"), a.get("to_path"), a.get("from_output", 0), a.get("to_input", 0)),
@@ -6606,7 +6892,8 @@ _DISPATCH = {
     "snapshot_network": lambda a: _do_snapshot_network(a.get("path")),
     "restore_network": lambda a: _do_restore_network(a.get("snapshot"), a.get("target_parent", "*here")),
     "get_performance": lambda a: _do_get_performance(a.get("path"), a.get("max_age_frames", 10),
-                                                     a.get("depth", 1), a.get("limit", 25)),
+                                                     a.get("depth"), a.get("limit", 25),
+                                                     bool(a.get("include_system", False))),
     "validate_network": lambda a: _do_validate_network(a.get("path"), a.get("depth", 2)),
     "set_flags": lambda a: _do_set_flags(a.get("path"), a.get("flags")),
     "find_nodes": lambda a: _do_find_nodes(a.get("path"), a.get("query"), a.get("type"), _cap(a.get("depth", 4), MAX_DEPTH)),
@@ -6650,6 +6937,15 @@ _DISPATCH = {
     "capture_grid": lambda a: _do_capture_grid(a.get("paths"), a.get("cols"), a.get("tile_width", 320)),
     "wire_insert": lambda a: _do_wire_insert(a.get("from_path"), a.get("to_path"), a.get("op_type"),
                                              a.get("name"), a.get("to_input", 0)),
+    "edit_table": lambda a: _do_edit_table(a.get("path"), a.get("action", "set_cell"), a.get("row"),
+                                           a.get("col"), a.get("value"), a.get("values"),
+                                           a.get("expected_sha256")),
+    "introspect_python": lambda a: _do_introspect_python(a.get("target"), a.get("pattern"),
+                                                         bool(a.get("include_dunder", False)),
+                                                         a.get("limit", 80)),
+    "list_palette": lambda a: _do_list_palette(a.get("query"), a.get("folder"), a.get("limit", 50)),
+    "load_tox": lambda a: _do_load_tox(a.get("parent_path", "/project1"), a.get("file_path"),
+                                       a.get("palette"), a.get("name"), a.get("nodeX"), a.get("nodeY")),
     "health": lambda a: _do_health(a.get("path"), a.get("seconds", 0.5)),
 }
 _MULTI_FRAME_TOOLS["health"] = _health_across_frames
@@ -6675,9 +6971,47 @@ def _redact_paths(text):
     return out
 
 
+def _classify_error_code(result):
+    """Derive a stable machine-readable error_code for any failed bridge envelope."""
+    existing = result.get("error_code")
+    if isinstance(existing, str) and existing.strip():
+        return existing.strip()
+    if result.get("code_sources"):
+        return "exec_disabled"
+    if result.get("forbidden"):
+        return "forbidden_builtin"
+    if "expected_sha256" in result:
+        return "cas_conflict"
+    if result.get("invalid"):
+        return "invalid_menu"
+    if result.get("unknown"):
+        return "unknown_parameter"
+    low = str(result.get("error") or "").lower()
+    if "unknown tool" in low:
+        return "unknown_tool"
+    if "not found" in low or "does not exist" in low:
+        return "not_found"
+    if "allow_exec" in low or "exec_mode=off" in low or "execution is disabled" in low or "is disabled" in low:
+        return "exec_disabled"
+    if any(tok in low for tok in ("too many", "too large", "exceeds", "at most", "refused:")):
+        return "limit_exceeded"
+    if "could not parse" in low or "syntax" in low:
+        return "syntax_error"
+    if "already exists" in low:
+        return "exists"
+    if "not currently connected" in low or "no input connector" in low:
+        return "not_wired"
+    if "cannot connect" in low or "incompatible" in low:
+        return "type_mismatch"
+    if any(tok in low for tok in ("must be", "requires", "unknown mode", "invalid ", "unknown action")):
+        return "invalid_argument"
+    return "runtime_error"
+
+
 def _wrap(result):
-    """Attach recovery hints to any failed result, redacting user paths."""
+    """Attach stable error_code and recovery hints to any failed result, redacting user paths."""
     if isinstance(result, dict) and result.get("ok") is False:
+        result.setdefault("error_code", _classify_error_code(result))
         if "recovery_hints" not in result:
             hints = recovery_hints(result.get("error", ""))
             if hints:
@@ -7604,23 +7938,39 @@ def _capture_grid_multi(args):
     tw = args.get("tile_width", 320)
     cols = args.get("cols")
     tiles = []
-    for p in paths:
-        res = _capture_any_family({"path": p, "detailLevel": "normal", "width": tw})
-        tiles.append({
-            "path": p, "ok": bool(res.get("ok")), "file": res.get("file"),
-            "verdict": res.get("verdict"), "error": res.get("error"),
-        })
-    grid_file, note = _stitch_capture_grid(tiles, cols=cols, tile_width=tw)
+    temp_files = []
+    grid_file = None
+    note = None
+    try:
+        for p in paths:
+            res = _capture_any_family({"path": p, "detailLevel": "normal", "width": tw})
+            tf = res.get("file")
+            if tf:
+                temp_files.append(tf)
+            tiles.append({
+                "path": p, "ok": bool(res.get("ok")), "file": tf,
+                "verdict": res.get("verdict"), "error": res.get("error"),
+            })
+        grid_file, note = _stitch_capture_grid(tiles, cols=cols, tile_width=tw)
+    finally:
+        for tf in temp_files:
+            if tf and tf != grid_file:
+                try:
+                    os.remove(tf)
+                except OSError:
+                    pass
     out = {
         "ok": any(t["ok"] for t in tiles),
         "count": len(tiles),
         "tiles": [{k: t[k] for k in ("path", "ok", "verdict", "error") if t.get(k) is not None} for t in tiles],
     }
+    if not out["ok"]:
+        out["error"] = "all %d grid capture(s) failed" % len(tiles)
     if grid_file:
         out["file"] = grid_file
     if note:
         out["note"] = note
-    return out
+    return _wrap(out)
 
 
 _MULTI_FRAME_TOOLS["capture_grid"] = _capture_grid_multi
@@ -7643,10 +7993,11 @@ def _do_wire_insert(from_path, to_path, op_type, name=None, to_input=0):
     if idx < 0 or idx >= len(conns):
         return {"ok": False, "error": f"{dst.path} has no input connector {idx}"}
     current_src = None
+    from_out = 0
     in_ops = list(getattr(conns[idx], "connections", None) or [])
     if in_ops:
-        owner = getattr(in_ops[0], "owner", None)
-        current_src = owner
+        current_src = getattr(in_ops[0], "owner", None)
+        from_out = int(getattr(in_ops[0], "index", 0) or 0)
     if current_src is None or current_src.path != src.path:
         return {"ok": False,
                 "error": f"{dst.path}[{idx}] is not currently connected to {src.path}"}
@@ -7656,14 +8007,297 @@ def _do_wire_insert(from_path, to_path, op_type, name=None, to_input=0):
     if not created.get("ok"):
         return created
     new_path = created["path"]
-    c1 = _do_connect_nodes(src.path, new_path, 0, 0)
+    c1 = _do_connect_nodes(src.path, new_path, from_out, 0)
     if not c1.get("ok"):
-        return {"ok": False, "error": f"created {new_path} but failed src->new wire: {c1.get('error')}"}
+        node_new = _op(new_path)
+        if node_new is not None:
+            try:
+                node_new.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+        return {"ok": False, "error": f"wire_insert failed src->new wire ({c1.get('error')}); removed {new_path}"}
     c2 = _do_connect_nodes(new_path, dst.path, 0, idx)
     if not c2.get("ok"):
-        return {"ok": False, "error": f"created {new_path} but failed new->dst wire: {c2.get('error')}"}
-    return {"ok": True, "path": new_path, "from": src.path, "to": dst.path,
-            "to_input": idx, "position": [mx, my]}
+        node_new = _op(new_path)
+        if node_new is not None:
+            try:
+                node_new.destroy()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            _do_connect_nodes(src.path, dst.path, from_out, idx)
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": False, "error": f"wire_insert failed new->dst wire ({c2.get('error')}); restored original wire"}
+    return {"ok": True, "path": new_path, "from": src.path, "from_output": from_out,
+            "to": dst.path, "to_input": idx, "position": [mx, my]}
+
+
+def _do_edit_table(path, action="set_cell", row=None, col=None, value=None, values=None,
+                   expected_sha256=None):
+    """Edit Table DAT cells or rows (set_cell | append_row | delete_row | set_rows | clear) with optional CAS."""
+    if not ALLOW_EXEC:
+        return code_route_denied("edit_table", ["DAT text"])
+    node = _op(path)
+    if node is None:
+        return {"ok": False, "error": "not found"}
+    if not (getattr(node, "isTable", False) or callable(getattr(node, "appendRow", None))):
+        return {"ok": False, "error": f"{node.path} is not a Table DAT"}
+    current = getattr(node, "text", "") or ""
+    if not isinstance(current, str):
+        current = current.decode("utf-8", errors="replace")
+    if expected_sha256:
+        actual = hashlib.sha256(current.encode("utf-8")).hexdigest()
+        if not hmac.compare_digest(actual, str(expected_sha256).lower()):
+            return {"ok": False,
+                    "error": "DAT text changed since the expected_sha256 was computed; re-read and retry",
+                    "expected_sha256": str(expected_sha256).lower(),
+                    "actual_sha256": actual}
+    act = str(action or "set_cell").strip().lower()
+    try:
+        if act == "set_cell":
+            if row is None or col is None:
+                return {"ok": False, "error": "action='set_cell' requires 'row' and 'col'"}
+            if value is None:
+                return {"ok": False, "error": "action='set_cell' requires 'value'"}
+            r_key = int(row) if isinstance(row, int) and not isinstance(row, bool) else row
+            c_key = int(col) if isinstance(col, int) and not isinstance(col, bool) else col
+            node[r_key, c_key] = str(value)
+        elif act == "append_row":
+            if not isinstance(values, list):
+                return {"ok": False, "error": "action='append_row' requires list 'values'"}
+            if int(getattr(node, "numRows", 0) or 0) + 1 > MAX_ROWS:
+                return {"ok": False, "error": f"table would exceed MAX_ROWS ({MAX_ROWS})"}
+            node.appendRow([str(x) for x in values])
+        elif act == "delete_row":
+            if row is None:
+                return {"ok": False, "error": "action='delete_row' requires 'row'"}
+            r_key = int(row) if isinstance(row, int) and not isinstance(row, bool) else row
+            node.deleteRow(r_key)
+        elif act == "set_rows":
+            if not isinstance(values, list) or not all(isinstance(r, list) for r in values):
+                return {"ok": False, "error": "action='set_rows' requires 2D list 'values'"}
+            if len(values) > MAX_ROWS:
+                return {"ok": False, "error": f"too many rows: {len(values)} > {MAX_ROWS} (TD_MCP_MAX_ROWS)"}
+            est_bytes = sum(len("\t".join(str(x) for x in r).encode("utf-8")) + 1 for r in values)
+            if est_bytes > MAX_DAT_BYTES:
+                return {"ok": False, "error": f"table data too large: {est_bytes} > {MAX_DAT_BYTES} bytes"}
+            node.clear()
+            for r in values:
+                node.appendRow([str(x) for x in r])
+        elif act == "clear":
+            node.clear()
+        else:
+            return {"ok": False, "error": f"unknown action {action!r}; use set_cell, append_row, delete_row, set_rows, or clear"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"edit_table failed: {exc}"}
+    stored = getattr(node, "text", "") or ""
+    if not isinstance(stored, str):
+        stored = stored.decode("utf-8", errors="replace")
+    sha = hashlib.sha256(stored.encode("utf-8")).hexdigest()
+    _register_dat_undo(node.path, current, stored)
+    return {
+        "ok": True, "path": node.path, "action": act,
+        "numRows": int(getattr(node, "numRows", 0) or 0),
+        "numCols": int(getattr(node, "numCols", 0) or 0),
+        "sha256": sha,
+    }
+
+
+_INTROSPECT_ALLOWLIST = ("td", "tdu", "app", "project", "ui", "absTime", "root")
+
+
+def _do_introspect_python(target, pattern=None, include_dunder=False, limit=80):
+    """Inspect Python members and docstrings on an allowlisted TD runtime object, class, or operator."""
+    import inspect as _inspect
+    import sys as _sys
+    tgt = str(target or "").strip()
+    if not tgt:
+        return {"ok": False, "error": "target is required (operator path, td/tdu/app/project/ui/absTime/root, or TD class name)"}
+    obj = None
+    extra = {}
+    if tgt.startswith("/") or tgt in ("*here", "*this"):
+        node = _op(tgt)
+        if node is None:
+            return {"ok": False, "error": f"not found: {tgt}"}
+        obj = type(node)
+        extra["path"] = node.path
+    elif tgt in _INTROSPECT_ALLOWLIST:
+        if tgt in globals():
+            obj = globals()[tgt]
+        elif tgt in _sys.modules:
+            obj = _sys.modules[tgt]
+    else:
+        td_mod = _sys.modules.get("td")
+        if td_mod is not None and hasattr(td_mod, tgt):
+            obj = getattr(td_mod, tgt)
+        else:
+            tdu_obj = globals().get("tdu")
+            if tdu_obj is not None and hasattr(tdu_obj, tgt):
+                obj = getattr(tdu_obj, tgt)
+    if obj is None:
+        return {"ok": False,
+                "error": f"invalid introspection target {target!r}; use an operator path, "
+                         f"one of {', '.join(_INTROSPECT_ALLOWLIST)}, or a class on td/tdu"}
+    cls = obj if _inspect.isclass(obj) or _inspect.ismodule(obj) else type(obj)
+    pat = str(pattern).lower() if pattern else ""
+    lim = max(1, min(int(limit or 80), 200))
+    members = []
+    for name in sorted(dir(obj)):
+        if not include_dunder and name.startswith("__") and name.endswith("__"):
+            continue
+        if pat and pat not in name.lower():
+            continue
+        attr = getattr(cls, name, None)
+        if _inspect.isclass(attr):
+            kind = "class"
+        elif isinstance(attr, property) or type(attr).__name__ in ("getset_descriptor", "member_descriptor"):
+            kind = "property"
+        elif callable(attr):
+            kind = "method"
+        else:
+            kind = "attribute"
+        sig = None
+        if kind in ("method", "class"):
+            try:
+                sig = str(_inspect.signature(attr))
+            except Exception:  # noqa: BLE001
+                sig = None
+        doc = ""
+        raw_doc = getattr(attr, "__doc__", None)
+        if isinstance(raw_doc, str) and raw_doc.strip():
+            doc = raw_doc.strip().splitlines()[0][:200]
+        row = {"name": name, "kind": kind}
+        if sig:
+            row["signature"] = sig
+        if doc:
+            row["doc"] = doc
+        members.append(row)
+        if len(members) >= lim:
+            break
+    out = {"ok": True, "target": tgt, "class_name": getattr(cls, "__name__", type(obj).__name__),
+           "count": len(members), "members": members}
+    if _inspect.isclass(cls):
+        out["mro"] = [c.__name__ for c in cls.__mro__[:8]]
+    out.update(extra)
+    return out
+
+
+def _palette_dir():
+    """Locate TouchDesigner's built-in Samples/Palette directory."""
+    try:
+        sf = str(getattr(app, "samplesFolder", "") or "")  # noqa: F821
+    except Exception:  # noqa: BLE001
+        sf = ""
+    if sf:
+        cand = os.path.join(sf, "Palette")
+        if os.path.isdir(cand):
+            return cand
+    return None
+
+
+def _scan_palette_toxes(pal_dir):
+    items = []
+    for root_d, _dirs, files in os.walk(pal_dir):
+        for fn in sorted(files):
+            if not fn.lower().endswith(".tox"):
+                continue
+            full = os.path.join(root_d, fn)
+            rel = os.path.relpath(full, pal_dir).replace("\\", "/")
+            folder = rel.rsplit("/", 1)[0] if "/" in rel else ""
+            stem = fn[:-4]
+            pal_id = rel[:-4]
+            try:
+                size = os.path.getsize(full)
+            except OSError:
+                size = None
+            items.append({"palette": pal_id, "name": stem, "folder": folder,
+                          "file": full.replace("\\", "/"), "size_bytes": size})
+    items.sort(key=lambda x: x["palette"].lower())
+    return items
+
+
+def _do_list_palette(query=None, folder=None, limit=50):
+    """List built-in TouchDesigner Palette .tox components from app.samplesFolder/Palette."""
+    pal_dir = _palette_dir()
+    if not pal_dir:
+        return {"ok": False, "error": "TouchDesigner Palette folder not found (app.samplesFolder unavailable)"}
+    items = _scan_palette_toxes(pal_dir)
+    if folder:
+        fl = str(folder).strip().lower()
+        items = [it for it in items if fl in it["folder"].lower()]
+    if query:
+        ql = str(query).strip().lower()
+        items = [it for it in items if ql in it["palette"].lower() or ql in it["name"].lower()]
+    lim = max(1, min(int(limit or 50), 200))
+    total = len(items)
+    return {"ok": True, "palette_dir": pal_dir.replace("\\", "/"),
+            "total": total, "count": min(total, lim), "items": items[:lim]}
+
+
+def _do_load_tox(parent_path="/project1", file_path=None, palette=None, name=None,
+                 nodeX=None, nodeY=None):
+    """Load a local .tox file or built-in Palette component into parent_path (requires ALLOW_EXEC=1)."""
+    if not ALLOW_EXEC:
+        return code_route_denied("load_tox", ["external .tox"])
+    if not file_path and not palette:
+        return {"ok": False, "error": "either file_path or palette is required"}
+    source_label = ""
+    if palette:
+        pal_str = str(palette).strip().replace("\\", "/")
+        if ".." in pal_str.split("/") or os.path.isabs(pal_str):
+            return {"ok": False, "error": f"invalid palette identifier: {palette!r}"}
+        pal_dir = _palette_dir()
+        if not pal_dir:
+            return {"ok": False, "error": "TouchDesigner Palette folder not found"}
+        if pal_str.lower().endswith(".tox"):
+            pal_str = pal_str[:-4]
+        items = _scan_palette_toxes(pal_dir)
+        match = next((it for it in items if it["palette"].lower() == pal_str.lower()), None)
+        if match is None:
+            match = next((it for it in items if it["name"].lower() == pal_str.lower()), None)
+        if match is None:
+            return {"ok": False, "error": f"palette component not found: {palette!r}"}
+        resolved = match["file"]
+        source_label = "palette:" + match["palette"]
+    else:
+        resolved = os.path.abspath(str(file_path))
+        if not resolved.lower().endswith(".tox"):
+            return {"ok": False, "error": f"file_path must end with .tox: {file_path!r}"}
+        if not os.path.isfile(resolved):
+            return {"ok": False, "error": f".tox file not found: {resolved}"}
+        source_label = resolved.replace("\\", "/")
+    parent = _op(parent_path)
+    if parent is None or not getattr(parent, "isCOMP", False):
+        return {"ok": False, "error": f"parent not found or not a COMP: {parent_path}"}
+    before = {c.name: c for c in (getattr(parent, "children", None) or [])}
+    try:
+        loaded = parent.loadTox(resolved)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"loadTox failed: {exc}"}
+    if loaded is None:
+        after = [c for c in (getattr(parent, "children", None) or []) if c.name not in before]
+        loaded = after[0] if after else None
+    if loaded is None:
+        return {"ok": False, "error": f"loadTox returned no operator for {source_label}"}
+    if name:
+        try:
+            loaded.name = str(name)
+        except Exception:  # noqa: BLE001
+            pass
+    if nodeX is not None or nodeY is not None:
+        try:
+            if nodeX is not None:
+                loaded.nodeX = int(nodeX)
+            if nodeY is not None:
+                loaded.nodeY = int(nodeY)
+        except Exception:  # noqa: BLE001
+            pass
+    return {
+        "ok": True, "path": loaded.path, "name": loaded.name,
+        "op_type": _op_type(loaded), "source": source_label,
+        "child_count": len(list(getattr(loaded, "children", None) or [])),
+    }
 
 
 def _instances_file():

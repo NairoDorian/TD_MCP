@@ -110,27 +110,31 @@ class Index:
         self.encode = encode
         self.vectors = vectors or {}
         self.title_w = title_w
-        self.doc_tokens = [tokenize(c.get("text", "")) for c in chunks]
+        self.doc_tokens = []
+        self.doc_tf = []
+        self.doc_len = []
         self.df = Counter()
-        for toks in self.doc_tokens:
-            for t in set(toks):
-                self.df[t] += 1
+        postings = defaultdict(list)
+        total_len = 0
+        for i, c in enumerate(chunks):
+            toks = tokenize(c.get("text", ""))
+            tf_map = Counter(toks)
+            dl = len(toks)
+            total_len += dl
+            self.doc_tokens.append(toks)
+            self.doc_tf.append(tf_map)
+            self.doc_len.append(dl)
+            for tok, f in tf_map.items():
+                self.df[tok] += 1
+                postings[tok].append((i, f))
         self.N = len(self.doc_tokens)
-        self.avgdl = sum(len(t) for t in self.doc_tokens) / self.N if self.N else 0.0
+        self.avgdl = total_len / self.N if self.N else 0.0
         self.k1 = 1.5
         self.b = 0.75
         self.idf = {
             t: math.log((self.N - c + 0.5) / (c + 0.5) + 1)
             for t, c in self.df.items()
         }
-        self.doc_tf = [Counter(toks) for toks in self.doc_tokens]
-        self.doc_len = [len(t) for t in self.doc_tokens]
-        # Inverted postings index for O(sum df(q)) BM25 / TF-IDF instead of
-        # scanning all N documents for every query token.
-        postings = defaultdict(list)
-        for i, tf_map in enumerate(self.doc_tf):
-            for tok, f in tf_map.items():
-                postings[tok].append((i, f))
         self.postings = dict(postings)
         if self.N and self.avgdl > 0.0:
             k1, b, avgdl = self.k1, self.b, self.avgdl
@@ -241,9 +245,10 @@ class Index:
 
 
 class Retriever:
-    def __init__(self, chunks, encode=None, vectors=None):
-        self.index = Index(chunks, encode=encode, vectors=vectors)
+    def __init__(self, chunks, encode=None, vectors=None, index=None, integrity_issues=None):
+        self.index = index if index is not None else Index(chunks, encode=encode, vectors=vectors)
         self.chunks = chunks
+        self.integrity_issues = list(integrity_issues or [])
 
     def search(self, query, family=None, category=None, version=None,
                source=None, k=5, bm25_w=0.5, dense_w=0.5):
@@ -325,20 +330,50 @@ class Retriever:
         return res[0][0] if res else None
 
 
+_INDEX_CACHE = {}
+
+
+def _file_sig(path):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def clear_retriever_cache():
+    """Clear the cached Index map (useful in tests)."""
+    _INDEX_CACHE.clear()
+
+
 def build_retriever(path=DEFAULT_CHUNKS):
     # KB integrity trust boundary (TrueFiasco, MIT-safe reimpl): when a
     # kb_receipt.json is present, verify chunks/embeddings before loading and
     # degrade to an empty index with a loud error on mismatch.
+    dense_on = os.environ.get("TD_MCP_DENSE") == "1"
+    # Receipt sits next to chunks when a custom path is tested? Only use DEFAULT_RECEIPT
+    # to match prior behavior.
+    cache_key = (
+        os.path.abspath(path), _file_sig(path),
+        os.path.abspath(DEFAULT_RECEIPT), _file_sig(DEFAULT_RECEIPT),
+        os.path.abspath(DEFAULT_EMBED), _file_sig(DEFAULT_EMBED),
+        dense_on,
+    )
+    cached = _INDEX_CACHE.get(cache_key)
+    if cached is not None:
+        chunks, index, integrity_issues = cached
+        return Retriever(chunks, encode=index.encode, vectors=index.vectors,
+                         index=index, integrity_issues=integrity_issues)
+
     integrity_issues = []
     receipt = load_receipt()
     if receipt:
         ok, issues = verify_receipt(receipt, chunks_path=path, embed_path=DEFAULT_EMBED)
         if not ok:
             integrity_issues = issues
-            chunks = []
-            encode = None
-            vectors = None
-            return Retriever(chunks, encode=encode, vectors=vectors)
+            index = Index([], encode=None, vectors=None)
+            _INDEX_CACHE[cache_key] = ([], index, integrity_issues)
+            return Retriever([], index=index, integrity_issues=integrity_issues)
 
     try:
         chunks = load_chunks(path)
@@ -348,7 +383,7 @@ def build_retriever(path=DEFAULT_CHUNKS):
         chunks = []
     encode = None
     vectors = None
-    if os.environ.get("TD_MCP_DENSE") == "1":
+    if dense_on:
         try:
             from sentence_transformers import SentenceTransformer
             model = SentenceTransformer("all-MiniLM-L6-v2")
@@ -357,7 +392,10 @@ def build_retriever(path=DEFAULT_CHUNKS):
         except Exception:  # noqa: BLE001
             encode = None
             vectors = None
-    return Retriever(chunks, encode=encode, vectors=vectors)
+    index = Index(chunks, encode=encode, vectors=vectors)
+    _INDEX_CACHE[cache_key] = (chunks, index, integrity_issues)
+    return Retriever(chunks, encode=encode, vectors=vectors, index=index,
+                     integrity_issues=integrity_issues)
 
 
 if __name__ == "__main__":

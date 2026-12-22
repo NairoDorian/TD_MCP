@@ -26,7 +26,8 @@ def test_write_configs(tmp_path):
     paths = config_gen.write_configs(str(tmp_path), client="claude")
     assert os.path.exists(paths["mcp"])
     assert os.path.exists(paths["docs"])
-    json.loads(open(paths["mcp"]).read())
+    with open(paths["mcp"], encoding="utf-8") as fh:
+        json.load(fh)
 
 
 def test_tdn_checkpoint_roundtrip(tmp_path):
@@ -42,8 +43,10 @@ def test_tdn_diff_ignores_checkpoint_header(tmp_path):
     ops = [{"name": "n", "type": "Noise TOP", "inputs": [None]}]
     a = checkpoint("/project1", ops, base_dir=str(tmp_path), tag="v1")
     b = checkpoint("/project1", ops, base_dir=str(tmp_path), tag="v2")
-    na = import_network(open(a).read())
-    nb = import_network(open(b).read())
+    with open(a, encoding="utf-8") as fh:
+        na = import_network(fh.read())
+    with open(b, encoding="utf-8") as fh:
+        nb = import_network(fh.read())
     # The only difference is the volatile exported_at header -> diff is empty.
     from td_mcp.tdn import diff_tdn
     d = diff_tdn(na, nb)

@@ -146,6 +146,9 @@ class _SectionParser(HTMLParser):
             return True
         if "noprint" in cls:
             return True
+        cls_tokens = set(cls.lower().split())
+        if cls_tokens & {"navbox", "catlist", "navigation-not-searchable"}:
+            return True
         return False
 
     def handle_starttag(self, tag, attrs):
@@ -238,6 +241,8 @@ def _clean_text(raw):
     lines = []
     for line in text.split("\n"):
         line = re.sub(r"[ \t\xa0]+", " ", line).strip()
+        if line and re.fullmatch(r"[\|\s\u2022\u00b7\ufffd]+", line):
+            continue
         lines.append(line)
     out = "\n".join(lines)
     out = re.sub(r"\n{3,}", "\n\n", out)

@@ -144,6 +144,14 @@ class FakePar:
 
     def pulse(self, frames=None):
         self.pulses = getattr(self, "pulses", 0) + 1
+        self.last_pulse_frames = frames
+
+    def reset(self):
+        self._val = self.default
+        self.mode = getattr(self, "default_mode", None) or FakeParMode.CONSTANT
+        self._expr = getattr(self, "default_expr", "")
+        self._bindExpr = ""
+        self.bindMaster = None
 
     def destroy(self):
         if self.owner is not None:
@@ -428,6 +436,24 @@ class FakeSequenceBlock:
         return self.sequence._materialize(self.index)
 
 
+class _FakeSeqList(list):
+    """Iterable sequence list that also supports keyed lookup ``op.seq['const']`` and attr access ``op.seq.const``."""
+
+    def __getattr__(self, name: str):
+        for seq in self:
+            if getattr(seq, "name", None) == name:
+                return seq
+        raise AttributeError(name)
+
+    def __getitem__(self, key):
+        if isinstance(key, str):
+            for seq in self:
+                if getattr(seq, "name", None) == key:
+                    return seq
+            raise KeyError(key)
+        return super().__getitem__(key)
+
+
 class FakeSequence:
     """``op.seq[...]``: a repeating group of parameters (Constant CHOP's
     ``const0name``/``const0value``, Primitive POP's ``pt0posx``...).
@@ -445,10 +471,13 @@ class FakeSequence:
     """
 
     def __init__(self, owner: "FakeOP", name: str, fields: Dict[str, Any],
-                 numBlocks: int = 1, materialized: bool = False):
+                 numBlocks: int = 1, materialized: bool = False,
+                 tuplet_map: Optional[Dict[str, tuple]] = None, min_blocks: int = 0):
         self.owner = owner
         self.name = name
         self.fields = dict(fields)
+        self._tuplet_map = dict(tuplet_map or {})
+        self._min_blocks = int(min_blocks)
         self._numBlocks = int(numBlocks)
         self.blockSize = 1
         self.maxBlocks = None
@@ -463,11 +492,18 @@ class FakeSequence:
     @numBlocks.setter
     def numBlocks(self, n: int):
         n = int(n)
+        if n < self._min_blocks:
+            raise ValueError("Minimum size is %d block. Value:%d Type:<class 'int'>." % (self._min_blocks, n))
         pars = object.__getattribute__(self.owner.par, "_pars")
         for i in range(n, self._numBlocks):
             for suffix in self.fields:
                 pars.pop("%s%d%s" % (self.name, i, suffix), None)
+        if self.name in pars:
+            pars[self.name]._val = n
         self._numBlocks = n
+        for i in range(n):
+            if self._tuplet_map:
+                self._materialize(i)
 
     @property
     def blocks(self):
@@ -481,6 +517,9 @@ class FakeSequence:
             if pname not in pars:
                 par = FakePar(pname, default, default)
                 par.sequence = self
+                if suffix in self._tuplet_map:
+                    par._tuplet_name = "%s%d%s" % (self.name, index, self._tuplet_map[suffix][0])
+                    par.style = self._tuplet_map[suffix][1]
                 self.owner.par._add(par)
             out.append(pars[pname])
         return out
@@ -672,10 +711,12 @@ class FakeOP:
         if self.totalCooks == 0:
             self.totalCooks = 1
             self.cooked_by_seq = True
-        return list(self._sequences)
+        return _FakeSeqList(self._sequences)
 
-    def add_sequence(self, name, fields, numBlocks=1, materialized=False):
-        seq = FakeSequence(self, name, fields, numBlocks, materialized)
+    def add_sequence(self, name, fields, numBlocks=1, materialized=False,
+                     tuplet_map=None, min_blocks=0):
+        seq = FakeSequence(self, name, fields, numBlocks, materialized,
+                           tuplet_map=tuplet_map, min_blocks=min_blocks)
         self._sequences.append(seq)
         return seq
 
@@ -1082,6 +1123,10 @@ class FakeDAT(FakeOP):
         return self._module
 
     @property
+    def isTable(self) -> bool:
+        return self.OPType == "tableDAT"
+
+    @property
     def numRows(self) -> int:
         return len(self._table)
 
@@ -1089,9 +1134,47 @@ class FakeDAT(FakeOP):
     def numCols(self) -> int:
         return len(self._table[0]) if self._table else 0
 
+    def _sync_text_from_table(self):
+        self._text = ("\n".join("\t".join(str(c) for c in r) for r in self._table) + "\n") if self._table else ""
+
+    def _resolve_row(self, row):
+        if isinstance(row, int) and not isinstance(row, bool):
+            return row
+        for i, r in enumerate(self._table):
+            if r and str(r[0]) == str(row):
+                return i
+        raise KeyError(f"row not found: {row!r}")
+
+    def _resolve_col(self, col):
+        if isinstance(col, int) and not isinstance(col, bool):
+            return col
+        if self._table:
+            for j, h in enumerate(self._table[0]):
+                if str(h) == str(col):
+                    return j
+        raise KeyError(f"col not found: {col!r}")
+
     def __getitem__(self, key):
         r, c = key
-        return _FakeCell(self._table[r][c])
+        return _FakeCell(self._table[self._resolve_row(r)][self._resolve_col(c)])
+
+    def __setitem__(self, key, value):
+        r, c = key
+        ri, ci = self._resolve_row(r), self._resolve_col(c)
+        self._table[ri][ci] = str(value)
+        self._sync_text_from_table()
+
+    def appendRow(self, vals):
+        self._table.append([str(v) for v in vals])
+        self._sync_text_from_table()
+
+    def deleteRow(self, row):
+        del self._table[self._resolve_row(row)]
+        self._sync_text_from_table()
+
+    def clear(self):
+        self._table = []
+        self._text = ""
 
 
 class _FakeCell:
@@ -1325,6 +1408,8 @@ class _Undo:
         self.globalState = True
         self.undoStack: List[str] = []
         self.redoStack: List[str] = []
+        self._undo_cbs: List[list] = []
+        self._redo_cbs: List[list] = []
 
     def startBlock(self, name, enable=True):
         self.depth += 1
@@ -1332,7 +1417,13 @@ class _Undo:
         self.names.append(str(name))
         if enable:
             self.undoStack.append(str(name))
+            self._undo_cbs.append([])
             self.redoStack.clear()
+            self._redo_cbs.clear()
+
+    def addCallback(self, cb, info=None):
+        if self._undo_cbs:
+            self._undo_cbs[-1].append((cb, info))
 
     def endBlock(self):
         if self.depth <= 0:
@@ -1344,12 +1435,20 @@ class _Undo:
             raise RuntimeError("cannot call undo() inside an open undo block")
         if self.undoStack:
             self.redoStack.append(self.undoStack.pop())
+            cbs = self._undo_cbs.pop() if self._undo_cbs else []
+            for cb, info in reversed(cbs):
+                cb(True, info)
+            self._redo_cbs.append(cbs)
 
     def redo(self):
         if self.depth > 0:
             raise RuntimeError("cannot call redo() inside an open undo block")
         if self.redoStack:
             self.undoStack.append(self.redoStack.pop())
+            cbs = self._redo_cbs.pop() if self._redo_cbs else []
+            for cb, info in cbs:
+                cb(False, info)
+            self._undo_cbs.append(cbs)
 
     @property
     def state(self):
@@ -1480,6 +1579,7 @@ class FakeApp:
         self.build = "2025.33070"
         self.product = "TouchDesigner"
         self.osName = "Windows"
+        self.samplesFolder = ""
 
 
 # ---------------------------------------------------------------------------

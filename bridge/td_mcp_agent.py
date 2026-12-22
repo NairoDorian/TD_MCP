@@ -1238,6 +1238,76 @@ TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
+            "name": "edit_table",
+            "description": "Edit cells or rows of a Table DAT (set_cell | append_row | delete_row | set_rows | clear) with optional CAS and ui.undo callback.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "description": "Path to the Table DAT"},
+                    "action": {"type": "string", "enum": ["set_cell", "append_row", "delete_row", "set_rows", "clear"]},
+                    "row": {"type": ["integer", "string"], "description": "Row index or key"},
+                    "col": {"type": ["integer", "string"], "description": "Column index or header"},
+                    "value": {"type": ["string", "number", "boolean"], "description": "Cell value for set_cell"},
+                    "values": {"type": "array", "description": "Row list (append_row) or 2D list (set_rows)"},
+                    "expected_sha256": {"type": "string", "description": "Optional CAS SHA-256 of current DAT text"}
+                },
+                "required": ["path", "action"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "introspect_python",
+            "description": "Inspect Python members, signatures, and docstrings on an operator path, allowlisted TD global, or class on td/tdu.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "Operator path, td/tdu/app/project/ui/absTime/root, or TD class name"},
+                    "pattern": {"type": "string", "description": "Optional substring filter"},
+                    "include_dunder": {"type": "boolean", "description": "Include __dunder__ members"},
+                    "limit": {"type": "integer", "description": "Maximum members to return (max 200)"}
+                },
+                "required": ["target"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_palette",
+            "description": "List built-in TouchDesigner Palette .tox components from app.samplesFolder/Palette.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Optional substring filter on palette name"},
+                    "folder": {"type": "string", "description": "Optional substring filter on folder"},
+                    "limit": {"type": "integer", "description": "Maximum items to return (max 200)"}
+                }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "load_tox",
+            "description": "Load a local .tox file or built-in Palette component into parent_path (requires ALLOW_EXEC=1).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "parent_path": {"type": "string", "description": "Parent COMP path"},
+                    "file_path": {"type": "string", "description": "Local .tox file path"},
+                    "palette": {"type": "string", "description": "Palette component ID (e.g. Tools/probe)"},
+                    "name": {"type": "string", "description": "Optional name for loaded COMP"},
+                    "nodeX": {"type": "integer", "description": "Optional X position"},
+                    "nodeY": {"type": "integer", "description": "Optional Y position"}
+                }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "execute_parallel",
             "description": "Execute multiple independent tool calls in parallel.",
             "parameters": {

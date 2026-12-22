@@ -4,6 +4,51 @@ All notable changes to this project will be documented in this file.
 
 ---
 
+## [1.23.0] - 2026-12-22 — 4 new live tools, error_code & is_error parity, sequence/DAT undo, navbox-free KB, parallel discover
+
+### Added
+- **4 new live tools** (73 live tools total: 72 bridge handlers + `get_non_default_params`; 139 tools across both servers):
+  - `edit_table`: cell/row editing (`set_cell | append_row | delete_row | set_rows | clear`) on Table DATs with optional `expected_sha256` CAS and `ui.undo` callback registration (`DESTRUCTIVE`, self-guarded, gated by `TD_MCP_ALLOW_EXEC`).
+  - `introspect_python`: read-only Python inspection (`getattr`/`dir`/`inspect.signature`/docstrings) on an operator path, allowlisted TD globals (`td`, `tdu`, `app`, `project`, `ui`, `absTime`, `root`), or classes on `td`/`tdu` (refuses arbitrary modules like `os`).
+  - `list_palette`: enumerates built-in TouchDesigner Palette `.tox` components from `app.samplesFolder/Palette` (280 `.tox` files verified on TD 2025.33550).
+  - `load_tox`: loads a local `.tox` file or Palette ID (e.g. `Generators/checker`, with path-traversal refusal) into `parent_path` (`DESTRUCTIVE`, self-guarded, gated by `TD_MCP_ALLOW_EXEC`).
+- **Live bridge enhancements**:
+  - `set_parameters`: added `{"reset": true}`, `{"unbind": true}`, `{"pulse": true, "frames": N}`, Momentary parameter handling, and declarative **sequence block lists** (e.g. `const: [{"name": "a", "value": 0.5}]`, `vec: [{"name": "uA", "value": [1,2,3,4]}]`, resizing `seq.numBlocks` and rebuilding tuplet maps after growth).
+  - `pulse_parameter`: added `frames` argument and auto `frames=1` default for `Momentary` parameters (verified live on `triggerCHOP.par.trigger`).
+  - `execute_python`: captures `stdout` (bounded by `MAX_DAT_BYTES`, forwarded to Textport) and exposes standard TD globals (`op`, `ops`, `root`, `project`, `me`, `parent`, `app`, `ui`, `tdu`, `absTime`, `mod`).
+  - `read_dat`: auto-detects Text DATs (`isTable == False`) and returns 1-based line-numbered slices (`start_line`/`end_line`) + UTF-8 `sha256`.
+  - `set_dat_text`: added `mode="lines"` (1-based line range replacement), CRLF preservation across `append`/`patch`/`lines`, and `ui.undo.addCallback` registration because TD 2025.33550 does not record DAT text writes natively.
+  - `read_pop`: handles GPU-only `-1` counts on `numPoints`/`numPrims` (`null` + `*_unknown: true`, skips unsafe readback).
+  - `project_info`: adds `project_folder`, `project_path`, `playing`, `frame`, and `active_network`.
+  - `get_performance`: project-wide scans (`path="/"`) default to `depth=min(4, MAX_DEPTH)` and exclude `/sys`, `/ui`, and `/local` unless `include_system=true`; adds `cooking_count`, `timeline_playing`, and `real_time`.
+- **8 new TD 2025.33550 RAG eval queries** (`td_mcp/rag/eval.py`, 52 → 60 queries; `ORIGINAL_QUERY_COUNT = 46` preserved).
+- **New test suite**: `tests/test_bridge_wave20.py` (13 tests) and expanded `tests/td_double.py` (`FakePar.reset()`/`last_pulse_frames`, `_FakeSeqList`/`tuplet_map`, `FakeDAT.isTable` + table mutation methods, `FakeUI.undo.addCallback`, `FakeApp.samplesFolder`).
+
+### Security & Bug Fixes
+- **Closed `ALLOW_EXEC=0` bypasses**: `code_bearing_sources()` now blocks `{"bind": ...}` dict forms and sequence-block list items containing `{"expr": ...}`, `{"bind": ...}`, or code-bearing fields.
+- **Stable machine-readable `error_code` everywhere**: added `_classify_error_code()` in bridge `_wrap()`, `error_code` on every rule in `td_mcp/tools/recovery.py` (`classify_error_code()`), and wrapped unknown-tool errors in `_run_tool()`.
+- **MCP `is_error=True` parity**: `td_mcp/server_live.py::_live_call_tool` now returns `CallToolResult(is_error=True)` whenever `result.get("ok") is False` (matching `server_offline.py`).
+- **Fixed `_capture_grid_multi`**: now wraps errors with `_wrap()` and deletes temporary per-tile PNGs after stitching so 9-tile grids do not evict older captures.
+- **Fixed `_do_wire_insert`**: preserves non-zero upstream `from_output`, destroys orphaned nodes on splice failure, and restores the original wire if the second connection fails.
+- **Eliminated all 505 MediaWiki navbox leaks**: `td_mcp/kb/wiki_ingest.py` now skips `navBox`, `catList`, and `navigation-not-searchable` elements plus residual pipe/bullet-only rows (**12,211 → 11,823 chunks**, **navbox leaks 505 → 0**).
+- **Eliminated all 29 pytest `ResourceWarning`s** across 10 test files and removed the last host-skipped test (`test_capture_grid_caps_and_stitches` now tests stitching + graceful no-`cv2` fallback via fake `cv2`/`numpy` modules).
+
+### Performance
+- **Discovery `td_discover`**: **6.37 s → 0.26 s (24× faster)** via `DEFAULT_HOSTS = ["127.0.0.1"]` (removing duplicate `localhost`), parallel `ThreadPoolExecutor` probing with dedup, Windows-safe `pid_alive()` (`OpenProcess`/`GetExitCodeProcess`, never `os.kill(pid, 0)`), and `prune_stale_registry()` wired into `td_discover()` and `scripts/td_live.py close`.
+- **RAG `Index` loading**: single-pass `Index.__init__`, exposed `Retriever.integrity_issues`, and mtime/size/receipt-keyed `_INDEX_CACHE` in `build_retriever()` (`clear_retriever_cache()` for tests).
+
+### Verified (TouchDesigner 2025.33550 + Offline CI)
+- `scripts/check_bridge_stale.py`: **ok** (`72 bridge handlers match live registry (version 1.23.0); no forked copies`).
+- `td_mcp.rag.eval --name-integrity` (11,823 chunks, 60 queries): `k=1` 0.725/0.833/0.833, `k=3` 0.947/0.875/0.873, `k=5` **1.000**/0.883/0.899, `version_violations=0`, `resolved=11823/11823`, `unresolved=0`.
+- `pytest -q -W default`: **1,242 passed, 0 failed, 0 skipped, 0 warnings** (was 1,219 passed, 1 skipped, 43 warnings).
+- `scripts/live_smoke.py`: **61/61 passed** (up from 51/51), including all new v1.23.0 tools, `save_project` session-pointer restore, `error_code="not_found"`, and MCP `is_error=True`.
+- `scripts/demo_build.py`: **9/9 OK** (`210 ms` build, `3.53%` of 16.667 ms frame, `0` errors).
+- `scripts/live_journal.py`: **9/9 passed**.
+- `scripts/live_toe_edit.py`: **18/18 passed**.
+- Clean close verified: `td_live.py close` saved `NewProject.31.toe`, exited cleanly, and left `instances.json` empty (`[]`).
+
+---
+
 ## [1.22.0] - 2026-12-22 — 7 new live tools, filmstrip observe, live discovery, multi-client config, 15 skills
 
 ### Added

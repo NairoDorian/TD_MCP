@@ -77,11 +77,16 @@ The **live** bridge acts inside a running TouchDesigner, one undo step per call.
   means TD clamped your number; `notes.mode_changed` means you overwrote an expression
   (its text is kept, inactive); `notes.written_through_bind` means the parameter is
   bound and the value landed on ANOTHER operator, its bind master. Bind with
-  `{"bind": "op('ctrl').par.Speed"}`; unbind while setting with
-  `{"mode": "constant", "val": 1}`.
-- Sequence parameters are `<sequence><block><field>` (`const0name`, `pt1posx`).
+  `{"bind": "op('ctrl').par.Speed"}`; unbind with `{"unbind": true}`; reset to default
+  with `{"reset": true}`; pulse Momentary parameters with `pulse_parameter` (auto 1 frame).
+- Sequence parameters accept declarative block lists (`const: [{"name": "a", "value": 0.5}]`)
+  or direct names `<sequence><block><field>` (`const0name`, `pt1posx`).
   Naming a higher block adds blocks (`notes.sequences_grown`), so count before you
   write; `describe_op_type` reports each type's `sequences`.
+- Use `edit_table` for cell/row edits on Table DATs, `read_dat` for Text DAT line
+  slices (with `sha256`), `set_dat_text(mode='lines')` for line-range edits (registers
+  a `ui.undo` callback), `introspect_python` for read-only TD class/op inspection, and
+  `list_palette` / `load_tox` to drop built-in Palette components.
 - Paths are exact: a wildcard is refused (TouchDesigner would pick one arbitrary
   match). Use `find_nodes(query='noise*')` to expand a pattern first, or
   `search_network` for zero-cook regex search across names, comments, parameters,

@@ -128,6 +128,8 @@ RISK_CLASS = {
     "list_dialogs":          "READ_ONLY",
     "read_textport":         "READ_ONLY",
     "get_dependencies":      "READ_ONLY",
+    "introspect_python":     "READ_ONLY",
+    "list_palette":          "READ_ONLY",
     "capture_grid":          "READ_ONLY",
 
     # Live bridge tools — additive writers
@@ -183,6 +185,8 @@ RISK_CLASS = {
     # additive, so a WRITE_ADDITIVE ceiling would have admitted a delete.
     "exec_node_method":      "DESTRUCTIVE",
     "dismiss_dialog":        "DESTRUCTIVE",
+    "edit_table":            "DESTRUCTIVE",
+    "load_tox":              "DESTRUCTIVE",
 }
 
 #: Least to most dangerous.

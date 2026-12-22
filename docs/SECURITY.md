@@ -127,12 +127,12 @@ that is not a class (`WRITE_ADITIVE`) fails closed: only read-only tools run.
 variable did anything.)
 
 The `DESTRUCTIVE` tools are `delete_node`, `execute_python`, `set_dat_text`,
-`bind_parameter_expression` and `exec_node_method` (it calls any method,
-`destroy()` included; it was classed additive until 1.17). `set_dat_text`
-and `bind_parameter_expression` are there because they hand TouchDesigner
-caller-supplied Python by another name. Some calls are destructive because of
-their arguments: `build_network(replace=true)`, `annotate(action="delete")`,
-`save_tox(overwrite=true)`.
+`edit_table`, `load_tox`, `bind_parameter_expression`, `exec_node_method`, and
+`dismiss_dialog` (plus destructive action variants of `build_network`, `annotate`,
+`save_tox`, `save_project`, `edit_custom_parameters`, and `undo`). When
+`TD_MCP_ALLOW_EXEC=0`, `code_bearing_sources()` also blocks `{"bind": ...}` dict
+forms, sequence-block `{"expr": ...}`/`{"bind": ...}` items, `edit_table`, and
+`load_tox`.
 
 With a ceiling below DESTRUCTIVE, `scripts/td_live.py close` cannot save
 (it saves through `execute_python`): save in TouchDesigner, then close it.

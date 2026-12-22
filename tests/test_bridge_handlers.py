@@ -466,7 +466,8 @@ class TestSelfContained:
         importlib.import_module("td_mcp")  # and it is restored afterwards
 
     def test_bridge_source_imports_nothing_from_td_mcp(self):
-        tree = ast.parse(open(BRIDGE_PATH, encoding="utf-8").read())
+        with open(BRIDGE_PATH, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
         offenders = []
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module:
@@ -483,7 +484,8 @@ class TestSelfContained:
         the operator path -- the closest the double gets to TouchDesigner."""
         env = TDEnv()
         dat = env.make("bridge", "textDAT")
-        dat.text = open(BRIDGE_PATH, encoding="utf-8").read()
+        with open(BRIDGE_PATH, encoding="utf-8") as fh:
+            dat.text = fh.read()
         mod = dat.module
         for name in ("start", "stop", "status", "AUTH_TOKEN", "_DISPATCH",
                      "_Handler"):

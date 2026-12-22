@@ -74,6 +74,7 @@ def test_skill_md_exists():
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         "skills", "td-building", "SKILL.md")
     assert os.path.exists(skill_path)
-    text = open(skill_path, encoding="utf-8").read()
+    with open(skill_path, encoding="utf-8") as fh:
+        text = fh.read()
     assert "pull-based" in text.lower()
     assert "ui.undo" in text

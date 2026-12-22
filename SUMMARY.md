@@ -30,7 +30,7 @@ td-mcp is built around **two cooperating servers that share one authoring brain*
 | Module | `td_mcp/server_offline.py` | `td_mcp/server_live.py` + `bridge/td_mcp_bridge.py` |
 | Needs TouchDesigner? | **No** | **Yes** (running instance) |
 | Role | Doc/RAG answers, network *generation* (YAML, not live nodes), validation, scoring, self-heal | Create / delete / wire / inspect a live TD document over HTTP / stdio |
-| Tools | 66 (`td_*`) | 69 (`create_node`, `set_parameters`, …) |
+| Tools | 66 (`td_*`) | 73 (`create_node`, `set_parameters`, …) |
 
 The offline side owns the *intelligence*: `generators` -> `validation` ->
 `scoring` -> `heal` produce a diffable network description (**TDN** YAML) that the
@@ -241,6 +241,7 @@ td-mcp/
 │   ├── test_bridge_wave17.py
 │   ├── test_bridge_wave18.py
 │   ├── test_bridge_wave19.py
+│   ├── test_bridge_wave20.py
 │   ├── test_bundle.py
 │   ├── test_codeguard.py
 │   ├── test_compat.py
@@ -359,7 +360,7 @@ td-mcp/
 - **`docs/SECURITY.md`** — Security model — The bridge opens a port inside your TouchDesigner session and lets a language
 - **`docs/TDN_FORMAT.md`** — TDN — TouchDesigner Network format — Version **2.1**. A diffable YAML serialisation of a TouchDesigner network, so a
 - **`docs/TESTING.md`** — Testing — **1,180+ tests** (see CI output / `CHANGELOG.md` for exact release count). On Windows, if `.pytest_cache` or `%TEMP%\pytest-of-<user>` hits ACL restrictions, pass `-o cache_dir=<tmp> --basetemp=<tmp>`. `uv run pytest` runs on a fresh clone after `uv run python -m td_mcp.kb.build_kb`.
-- **`docs/TOOLS.md`** — Tool reference — **135 tools across two servers.** They are deliberately split, because they
+- **`docs/TOOLS.md`** — Tool reference — **139 tools across two servers.** They are deliberately split, because they
 - **`docs/TOUCHDESIGNER_COMPONENT.md`** — What goes *into* TouchDesigner — The MCP server runs *outside* TouchDesigner, as a normal Python process your AI
 - **`docs/TROUBLESHOOTING.md`** — Troubleshooting — Ordered by how often each one bites. Every symptom here has been seen.
 
@@ -419,7 +420,7 @@ td-mcp/
 - **`td_mcp/kb/__init__.py`** — KB subpackage marker (runtime corpus access lives in `corpus.py`).
 - **`td_mcp/kb/build_index.py`** — Build a (optionally dense) index over the KB chunks.
 - **`td_mcp/kb/build_kb.py`** — Build the ultimate local TouchDesigner knowledge base.
-- **`td_mcp/kb/chunks.jsonl`** — Generated data artifact (13,839,052 bytes) — produced by the build/eval pipeline; not hand-edited.
+- **`td_mcp/kb/chunks.jsonl`** — Generated data artifact (12,884,820 bytes) — produced by the build/eval pipeline; not hand-edited.
 - **`td_mcp/kb/corpus.py`** — Runtime access to the merged MIT corpus (operators, Python API, versions).
 - **`td_mcp/kb/corpus/experimental/audio-visual.json`** — Project file.
 - **`td_mcp/kb/corpus/experimental/generative-systems.json`** — Project file.
@@ -507,6 +508,7 @@ td-mcp/
 - **`tests/test_bridge_wave17.py`** — Wave 17: live-audit fixes from studying PluginBuilder_V2 and Plugin_FFT.
 - **`tests/test_bridge_wave18.py`** — Wave 18 bridge tests: ALLOW_EXEC params bypass, capture_viewport, set_dat_text modes, edit_custom_parameters, search_network, reinit_extensions, and HTTP-thread dialog tools.
 - **`tests/test_bridge_wave19.py`** — Wave 19 tests: Textport tee, undo/redo, dependencies, save_project, capture_grid, wire_insert, observe(strip=True), instance registry, discover, and config_gen.
+- **`tests/test_bridge_wave20.py`** — Wave 20 tests: security hardening, stable error codes, DAT undo/lines, sequence blocks, Momentary/reset/unbind, stdout capture, read_pop -1, project_info context, root get_performance, edit_table, introspect_python, list_palette/load_tox, discover pruning/parallel, wiki navbox stripping, and retriever Index caching.
 - **`tests/test_bundle.py`** — Tests for td_mcp.bundle (.mcpb packaging).
 - **`tests/test_codeguard.py`** — Bridge hardening absorbed from the ecosystem's last-15-days commits.
 - **`tests/test_compat.py`** — Tests for td_mcp.compat (version compat + error cache).
@@ -580,7 +582,7 @@ td-mcp/
 - **`COMMIT.md`** — Before You Commit — A short, repeatable checklist to run **before every `git commit`** so the
 - **`CONTRIBUTING.md`** — Contributing — Thanks for wanting to improve **td-mcp**. This is a local-first TouchDesigner
 - **`HOW_TO_USE.md`** — 1. Prerequisites — Make sure you have:
-- **`IMPROVEMENT_PLAN.md`** — TD_MCP — Improvement Plan (Ultimate RAG/MCP Server for TouchDesigner) — Status: **v1.22.0 complete (2026-12-22)** · Author: NairoDorian/TD_MCP · Updated: 2026-12-22
+- **`IMPROVEMENT_PLAN.md`** — TD_MCP — Improvement Plan (Ultimate RAG/MCP Server for TouchDesigner) — Status: **v1.23.0 complete (2026-12-22)** · Author: NairoDorian/TD_MCP · Updated: 2026-12-22
 - **`MCP_2026_MIGRATION.md`** — MCP 2026-07-28 / SDK v2 — Migration Audit (COMPLETED) — Date: 2026-08-16 (audit) · 2026-08-17 (implementation) · Author: TD_MCP Phase 2
 - **`PICKED_FROM.md`** — PICKED_FROM.md — TD_MCP provenance audit — This file tracks every technique, idea, and feature absorbed into TD_MCP from
 - **`README.md`** — TouchDesigner MCP (`td-mcp`) — [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)

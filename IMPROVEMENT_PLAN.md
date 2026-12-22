@@ -1,7 +1,7 @@
 # TD_MCP — Improvement Plan (Ultimate RAG/MCP Server for TouchDesigner)
 
-Status: **v1.22.0 complete (2026-12-22)** · Author: NairoDorian/TD_MCP · Updated: 2026-12-22
-Latest release summary: see [`CHANGELOG.md`](CHANGELOG.md) and [`UPSTREAM_SYNC_2026-12-22.md`](UPSTREAM_SYNC_2026-12-22.md) (69 live / 66 offline = 135 tools, 15 catalog-checked skills, Textport ring buffer, undo/redo, dependency tracing, safe incremental project save, multi-op `capture_grid`, `observe(strip=True)` filmstrip, `wire_insert`, live instance registry + real `td_discover`, multi-client `config_gen`).
+Status: **v1.23.0 complete (2026-12-22)** · Author: NairoDorian/TD_MCP · Updated: 2026-12-22
+Latest release summary: see [`CHANGELOG.md`](CHANGELOG.md) and [`UPSTREAM_SYNC_2026-12-22.md`](UPSTREAM_SYNC_2026-12-22.md) (73 live / 66 offline = 139 tools, 72 bridge handlers, 15 catalog-checked skills, `edit_table`, `introspect_python`, `list_palette`, `load_tox`, stable `error_code` + MCP `is_error`, sequence block writes, DAT `mode="lines"` + `ui.undo` callbacks, Momentary `pulse(frames=...)`, stdout capture, root `get_performance`, navbox-free KB, 24× faster parallel `td_discover` with Windows-safe PID pruning, 1,242 tests / 0 skipped / 0 warnings).
 Companion docs: [`README.md`](README.md), [`ARCHITECTURE.md`](ARCHITECTURE.md),
 [`TD_MCP_Master_Plan.md`](TD_MCP_Master_Plan.md), [`TouchDesigner_MCP_Servers.md`](TouchDesigner_MCP_Servers.md).
 

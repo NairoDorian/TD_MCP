@@ -74,12 +74,14 @@ def test_missing_stream_is_skipped(monkeypatch):
 def test_pin_is_not_applied_at_import():
     """Importing the package must not mutate the process's streams: the in-TD
     tests exec it inside TouchDesigner, whose Textport streams are shared."""
-    src = open("td_mcp/util/stdio.py", encoding="utf-8").read()
+    with open("td_mcp/util/stdio.py", encoding="utf-8") as fh:
+        src = fh.read()
     module_level = [ln for ln in src.splitlines()
                     if ln.startswith("pin_stdio_utf8(")]
     assert module_level == []
     for path in ("td_mcp/server_live.py", "td_mcp/server_offline.py"):
-        text = open(path, encoding="utf-8").read()
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
         assert "pin_stdio_utf8()" in text, path
         # The call must sit inside main(), i.e. indented.
         assert "\npin_stdio_utf8()" not in text, path

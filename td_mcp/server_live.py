@@ -301,16 +301,27 @@ class TDClient:
     def read_top(self, path, detail="brief"):
         return self._call("read_top", {"path": path, "detailLevel": detail})
 
-    def read_dat(self, path, rows=10, format="stats"):
-        return self._call("read_dat", {"path": path, "rows": rows,
-                                       "format": format})
+    def pulse_parameter(self, path, param, frames=None):
+        args = {"path": path, "param": param}
+        if frames is not None:
+            args["frames"] = frames
+        return self._call("pulse_parameter", args)
+
+    def read_dat(self, path, rows=10, format="stats", start_line=1, end_line=None):
+        args = {"path": path, "rows": rows, "format": format, "start_line": start_line}
+        if end_line is not None:
+            args["end_line"] = end_line
+        return self._call("read_dat", args)
 
     def set_dat_text(self, path, text="", expected_sha256=None, mode="replace",
-                     find=None, replace=None):
-        return self._call("set_dat_text", {"path": path, "text": text,
-                                           "expected_sha256": expected_sha256,
-                                           "mode": mode, "find": find,
-                                           "replace": replace})
+                     find=None, replace=None, start_line=None, end_line=None):
+        args = {"path": path, "text": text, "expected_sha256": expected_sha256,
+                "mode": mode, "find": find, "replace": replace}
+        if start_line is not None:
+            args["start_line"] = start_line
+        if end_line is not None:
+            args["end_line"] = end_line
+        return self._call("set_dat_text", args)
 
     def scan_network(self, path, depth=3):
         return self._call("scan_network", {"path": path, "depth": depth})
@@ -415,8 +426,13 @@ class TDClient:
     def restore_network(self, snapshot, target_parent="*here"):
         return self._call("restore_network", {"snapshot": snapshot, "target_parent": target_parent})
 
-    def get_performance(self, path):
-        return self._call("get_performance", {"path": path})
+    def get_performance(self, path, max_age_frames=10, depth=None, limit=25,
+                        samples=1, include_system=False):
+        args = {"path": path, "max_age_frames": max_age_frames, "limit": limit,
+                "samples": samples, "include_system": bool(include_system)}
+        if depth is not None:
+            args["depth"] = depth
+        return self._call("get_performance", args)
 
     def validate_network(self, path, depth=2):
         return self._call("validate_network", {"path": path, "depth": depth})
@@ -532,6 +548,29 @@ class TDClient:
         return self._call("wire_insert", {
             "from_path": from_path, "to_path": to_path,
             "op_type": op_type, "name": name, "to_input": to_input,
+        })
+
+    def edit_table(self, path, action="set_cell", row=None, col=None, value=None,
+                   values=None, expected_sha256=None):
+        return self._call("edit_table", {
+            "path": path, "action": action, "row": row, "col": col,
+            "value": value, "values": values, "expected_sha256": expected_sha256,
+        })
+
+    def introspect_python(self, target, pattern=None, include_dunder=False, limit=80):
+        return self._call("introspect_python", {
+            "target": target, "pattern": pattern,
+            "include_dunder": bool(include_dunder), "limit": limit,
+        })
+
+    def list_palette(self, query=None, folder=None, limit=50):
+        return self._call("list_palette", {"query": query, "folder": folder, "limit": limit})
+
+    def load_tox(self, parent_path="/project1", file_path=None, palette=None,
+                 name=None, nodeX=None, nodeY=None):
+        return self._call("load_tox", {
+            "parent_path": parent_path, "file_path": file_path, "palette": palette,
+            "name": name, "nodeX": nodeX, "nodeY": nodeY,
         })
 
 
@@ -721,9 +760,9 @@ _TOOL_META = [
      "monochrome is `mono`, Lag CHOP has lag1/lag2 -- so call this once per unfamiliar type "
      "instead of a failed set_parameters. Filter with `pattern` (name/label glob) or `page`.",
      {"op_type": _S, "pattern": _S, "page": _S, "include_menus": _B}),
-    ("pulse_parameter", "Pulse a pulse-type parameter (reset, reload, start, cook). Lists the "
-     "operator's pulse parameters when the name is wrong.",
-     {"path": _PATH, "param": _S}),
+    ("pulse_parameter", "Pulse a Pulse or Momentary parameter (Momentary defaults to frames=1). "
+     "Lists the operator's pulse/momentary parameters when the name is wrong.",
+     {"path": _PATH, "param": _S, "frames": _I}),
     ("bind_parameter_expression", "Put a parameter in expression mode and report whether the "
      "expression evaluates (eval error + the operator's errors come back).",
      {"path": _PATH, "param": _S, "expression": _S}),
@@ -782,19 +821,17 @@ _TOOL_META = [
       "format": _S, "max_points": _I}),
     ("read_top", "Read TOP metadata: resolution, pixel format, GPU memory.",
      {"path": _PATH, "detail": _DETAIL}),
-    ("read_dat", "Read a DAT table. format='stats' (default) returns per-column "
-     "stats plus the first and last rows, ~17x smaller than a dump; "
-     "format='rows' returns the rows verbatim.",
-     {"path": _PATH, "rows": _I,
-      "format": _S}),
-    ("set_dat_text", "Replace, append, or patch a DAT's text (Python, GLSL, a table as tab/newline text). "
-     "WARNING: editing a file-synced DAT writes to disk and re-runs attached scripts. Pass "
-     "the sha256 from the previous write as expected_sha256 to refuse clobbering a "
-     "concurrent edit; returns shader_errors if a sibling GLSL operator fails to compile. "
-     "Python that calls run() from a thread comes back with a THREADING WARNING.",
+    ("read_dat", "Read a Table DAT (format='stats' or 'rows') or Text DAT (format='text', "
+     "auto-selected for non-table DATs) with line numbers and UTF-8 sha256.",
+     {"path": _PATH, "rows": _I, "format": _S, "start_line": _I, "end_line": _I}),
+    ("set_dat_text", "Replace, append, patch, or replace line range (mode='lines') of a DAT's text "
+     "(Python, GLSL, a table as tab/newline text). Preserves CRLF line endings and registers a "
+     "ui.undo callback so undo/redo reverts DAT text. WARNING: editing a file-synced DAT writes to "
+     "disk and re-runs attached scripts. Pass expected_sha256 to refuse clobbering concurrent edits; "
+     "returns shader_errors if a sibling GLSL operator fails to compile.",
      {"path": _PATH, "text": _S, "expected_sha256": _S,
-      "mode": {"type": "string", "enum": ["replace", "append", "patch"]},
-      "find": _S, "replace": _S}),
+      "mode": {"type": "string", "enum": ["replace", "append", "patch", "lines"]},
+      "find": _S, "replace": _S, "start_line": _I, "end_line": _I}),
     ("scan_network", "Topology of a COMP down to `depth`: operators, types, wiring.",
      {"path": _PATH, "depth": _I}),
     ("build_and_verify", "Create -> set -> all four error surfaces -> viewport verdict "
@@ -838,11 +875,11 @@ _TOOL_META = [
     ("get_performance", "What is slowing a network down: cook time per operator in ms "
      "(CPU+GPU), budget_pct of one frame, hotspots. An operator that has not cooked "
      "within max_age_frames is marked stale and ranked last (its cook time is history). "
-     "A non-COMP path profiles that one operator. samples=N (e.g. 10) cooks the "
-     "network once per real frame for N frames and reports the MEDIAN per operator "
-     "(peak_ms = worst frame): one reading right after a build includes one-off "
-     "costs and can be 50x the steady state.",
-     {"path": _PATH, "max_age_frames": _I, "depth": _I, "limit": _I, "samples": _I}),
+     "A non-COMP path profiles that one operator. On path='/' (project-wide), /sys, /ui, "
+     "and /local are excluded unless include_system=true. samples=N cooks N real frames "
+     "and reports MEDIAN per operator (peak_ms = worst frame).",
+     {"path": _PATH, "max_age_frames": _I, "depth": _I, "limit": _I, "samples": _I,
+      "include_system": _B}),
     ("validate_network", "Scene contract check: unplaced/overlapping nodes and cook errors.",
      {"path": _PATH, "depth": _I}),
     ("health", "What TouchDesigner does NOT call an error, in one read -- run it before saying "
@@ -980,9 +1017,28 @@ _TOOL_META = [
      {"paths": {"type": "array", "items": {"type": "string"}},
       "cols": _I, "tile_width": _I}),
     ("wire_insert", "Create a new operator at the midpoint between two connected siblings and splice "
-     "it directly into the wire from_path -> to_path[to_input].",
+     "it directly into the wire from_path -> to_path[to_input]. Preserves output index and restores "
+     "original wire if splicing fails.",
      {"from_path": _PATH, "to_path": _PATH, "op_type": _S,
       "name": _S, "to_input": _I}),
+    ("edit_table", "Edit cells or rows of a Table DAT (set_cell | append_row | delete_row | "
+     "set_rows | clear) with optional expected_sha256 CAS and ui.undo callback. Requires ALLOW_EXEC=1.",
+     {"path": _PATH,
+      "action": {"type": "string", "enum": ["set_cell", "append_row", "delete_row", "set_rows", "clear"]},
+      "row": {"type": ["integer", "string"]},
+      "col": {"type": ["integer", "string"]},
+      "value": {"type": ["string", "number", "boolean"]},
+      "values": _A,
+      "expected_sha256": _S}),
+    ("introspect_python", "Inspect Python members, signatures, and docstrings on an operator path, "
+     "allowlisted TD global (td, tdu, app, project, ui, absTime, root), or class on td/tdu. Read-only.",
+     {"target": _S, "pattern": _S, "include_dunder": _B, "limit": _I}),
+    ("list_palette", "List built-in TouchDesigner Palette .tox components from app.samplesFolder/Palette.",
+     {"query": _S, "folder": _S, "limit": _I}),
+    ("load_tox", "Load a local .tox file or built-in Palette component (e.g. 'Tools/probe') into "
+     "parent_path. DESTRUCTIVE; requires TD_MCP_ALLOW_EXEC=1.",
+     {"parent_path": _PATH, "file_path": _S, "palette": _S, "name": _S,
+      "nodeX": _I, "nodeY": _I}),
 ]
 
 #: Arguments a call cannot do without. Advertised as JSON-Schema `required`,
@@ -1013,6 +1069,8 @@ _REQUIRED = {
     "get_dependencies": ["path"],
     "capture_grid": ["paths"],
     "wire_insert": ["from_path", "to_path", "op_type"],
+    "edit_table": ["path", "action"],
+    "introspect_python": ["target"],
 }
 
 
@@ -1057,7 +1115,7 @@ _LIVE_CORE_TOOLS = {
     "get_errors", "clear_script_errors", "capture_viewport", "connect_nodes",
     "disconnect_nodes", "get_connections", "set_dat_text", "read_dat",
     "execute_python", "search_network", "find_nodes", "health", "list_dialogs",
-    "read_textport", "get_dependencies", "undo",
+    "read_textport", "get_dependencies", "undo", "introspect_python", "list_palette",
 }
 _LIVE_BUILD_TOOLS = _LIVE_CORE_TOOLS | {
     "pulse_parameter", "bind_parameter_expression", "observe", "batch",
@@ -1066,6 +1124,7 @@ _LIVE_BUILD_TOOLS = _LIVE_CORE_TOOLS | {
     "set_node_comment", "set_node_position", "set_flags", "annotate",
     "edit_custom_parameters", "reinit_extensions", "dismiss_dialog",
     "clear_textport", "save_project", "capture_grid", "wire_insert",
+    "edit_table", "load_tox",
     "read_chop", "diff_chop", "read_pop", "read_top", "get_non_default_params",
     "validate_network", "get_performance", "export_recipe", "import_recipe",
     "snapshot_network", "restore_network", "save_tox",
@@ -1163,7 +1222,8 @@ async def _live_call_tool(ctx, params):
                                               mimeType=payload.get("mime_type", "image/png")))
         content.insert(0, types.TextContent(
             type="text", text=json.dumps(_json_safe(text_result), indent=2, default=_json_safe)))
-        return types.CallToolResult(content=content, result_type="complete")
+        is_err = isinstance(result, dict) and result.get("ok") is False
+        return types.CallToolResult(content=content, result_type="complete", is_error=is_err)
     except Exception as e:
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=f"error: {e}")],

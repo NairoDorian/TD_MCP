@@ -211,7 +211,8 @@ class TestNoTouchDesignerAccessAtImport:
 
     def test_module_level_code_touches_no_td_object(self):
         import ast
-        tree = ast.parse(open(BRIDGE_PATH, encoding="utf-8").read())
+        with open(BRIDGE_PATH, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
         td = self.TD_GLOBALS
 
         def refs(node):

@@ -144,6 +144,16 @@ Closed from the 2026-09-14 backlog: `list_dialogs` / `dismiss_dialog` (High).
 
 Closed from the 2026-09-14 backlog: `save_project` (Medium, synchronous safe save with incremental numbering).
 
+## Sweep additions — `TD_MCP` v1.23.0 (2026-12-22)
+
+| Reference repo | License | Idea adopted (clean-room) | Where it lives |
+|---|---|---|---|
+| **acronym-lol/acro-td-mcp** 2.0.1 | MIT | Line-range DAT editing (`mode="lines"`) with CRLF preservation & `ui.undo` callbacks, declarative sequence-block writes (`set_parameters`), live Python introspection (`introspect_python`), MCP `is_error=True` on failed calls | `bridge/td_mcp_bridge.py`, `td_mcp/server_live.py` |
+| **gri-i/tdmcp** 1.3.1 | Studied (MIT-safe) | Windows-safe `pid_alive()` (`OpenProcess`/`GetExitCodeProcess`), `Momentary` `pulse(frames=1)` auto-hold, GPU-only POP `-1` count handling, `stdout` capture in `execute_python`, `edit_table`, `list_palette` / `load_tox` | `td_mcp/discover.py`, `bridge/td_mcp_bridge.py`, `td_mcp/server_live.py` |
+| **dylanroscover/Embody** v6.3.23 | Studied (MIT-safe) | Stable machine-readable `error_code` on every error envelope, project-wide `get_performance("/")` excluding `/sys`/`/ui`/`/local` | `bridge/td_mcp_bridge.py`, `td_mcp/tools/recovery.py` |
+
+Closed from the 2026-09-14 backlog: project-wide `get_performance` with hotspots (Medium) and stable machine-readable `error_code` on every error envelope (Low).
+
 ## Sweep of 2026-11-28 — editing saved files, menus re-measured
 
 See `UPSTREAM_SYNC_2026-11-28.md`. Ideas only; every rule re-measured in
